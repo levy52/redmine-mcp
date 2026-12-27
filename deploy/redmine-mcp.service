@@ -1,0 +1,47 @@
+[Unit]
+Description=Redmine MCP server (read-only)
+Documentation=file:%h/.local/share/redmine-mcp/README.md
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/redmine-mcp/env
+ExecStart=@NODE@ %h/.local/share/redmine-mcp/server.js
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+SyslogIdentifier=redmine-mcp
+
+# Attachments are written to ~/.cache/redmine-mcp (the server's default download directory).
+CacheDirectory=redmine-mcp
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Without this a filtered syscall kills Node with SIGSYS; with it the call just fails and Node falls back.
+SystemCallErrorNumber=EPERM
+# Not set on purpose: CapabilityBoundingSet= fails in a user manager (status 218/CAPABILITIES),
+# and MemoryDenyWriteExecute= breaks the V8 JIT.
+
+[Install]
+WantedBy=default.target
