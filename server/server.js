@@ -1,0 +1,700 @@
+#!/usr/bin/env node
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const PROTOCOL_VERSION = '2024-11-05';
+const SERVER_NAME = 'redmine-mcp';
+const SERVER_VERSION = '0.1.2';
+
+const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_PORT = 6791;
+const DEFAULT_DOWNLOAD_DIR = path.join(os.homedir(), '.cache', 'redmine-mcp', 'attachments');
+
+const PAGE_SIZE_DEFAULT = 100;
+const PAGE_COUNT_DEFAULT = 10;
+const PAGE_OPTION_MAX = 1000;
+const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+const UNSAFE_FILENAME_CHARS = /[^\p{L}\p{N}._-]+/gu;
+const SAFE_IDENTIFIER = /^[A-Za-z0-9._-]+$/;
+const DIGITS = /^\d+$/;
+
+const TOOLS = [
+ {
+  "name": "redmine_current_user",
+  "description": "Logged-in Redmine user (id, name, login).",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [],
+   "properties": {
+    "include": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Optional: memberships, groups."
+    }
+   }
+  }
+ },
+ {
+  "name": "redmine_search",
+  "description": "Full-text search of issues. Returns id, title, url, snippet, date.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "q"
+   ],
+   "properties": {
+    "q": {
+     "type": "string",
+     "description": "Search text."
+    },
+    "project_id": {
+     "type": "string",
+     "description": "Only this project (id or identifier)."
+    },
+    "titles_only": {
+     "type": "boolean",
+     "description": "Match titles only."
+    },
+    "all_words": {
+     "type": "boolean",
+     "description": "Require all words to match."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "Page size (items per request; Redmine caps pages at 100 items). Default 100. Can also be set in query."
+    },
+    "max_pages": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "Number of pages to fetch. Default 10. limit * max_pages caps total results; 1 is enough for a quick look. Can also be set in query; top-level takes precedence."
+    }
+   }
+  }
+ },
+ {
+  "name": "redmine_issues",
+  "description": "Issues. action=list: filtered list. action=get: one issue by issue_id (add include=journals for comments).",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "get"
+     ]
+    },
+    "issue_id": {
+     "type": "string",
+     "description": "For get: issue number."
+    },
+    "include": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "For get: journals (comments), attachments, relations, children, watchers, changesets."
+    },
+    "query": {
+     "type": "object",
+     "additionalProperties": true,
+     "description": "For list: filters, e.g. {assigned_to_id:'me', status_id:'open', sort:'updated_on:desc'}. status_id '*' = all statuses."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "For list: page size (items per request; Redmine caps pages at 100 items). Default 100. Can also be set in query."
+    },
+    "max_pages": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "For list: number of pages to fetch. Default 10. limit * max_pages caps total results. Can also be set in query; top-level takes precedence."
+    }
+   }
+  }
+ },
+ {
+  "name": "redmine_projects",
+  "description": "Projects. action=list: all projects. action=get: one project by project_id.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "get"
+     ]
+    },
+    "project_id": {
+     "type": "string",
+     "description": "For get: id or identifier."
+    },
+    "include": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "For get: trackers, issue_categories, enabled_modules, time_entry_activities."
+    },
+    "query": {
+     "type": "object",
+     "additionalProperties": true,
+     "description": "For list: Redmine filters."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "For list: page size (items per request; Redmine caps pages at 100 items). Default 100. Can also be set in query."
+    },
+    "max_pages": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "description": "For list: number of pages to fetch. Default 10. limit * max_pages caps total results. Can also be set in query; top-level takes precedence."
+    }
+   }
+  }
+ },
+ {
+  "name": "redmine_issue_statuses",
+  "description": "All issue statuses (id, name, is_closed). Use the ids as status_id in redmine_issues query.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [],
+   "properties": {}
+  }
+ },
+ {
+  "name": "redmine_attachments",
+  "description": "Downloads an attachment into the attachments directory and returns its metadata plus saved_to (local path). Attachment ids come from redmine_issues get with include=attachments. Files over 50 MB are not downloaded.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "attachment_id"
+   ],
+   "properties": {
+    "attachment_id": {
+     "type": "string",
+     "description": "Attachment id."
+    },
+    "download": {
+     "type": "boolean",
+     "description": "Set false for metadata only. Default true."
+    }
+   }
+  }
+ }
+];
+
+class RequestError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const badParams = (message) => new RequestError(-32602, message);
+
+let config = null;
+
+function loadConfig(env) {
+  return {
+    redmineUrl: String(env.REDMINE_URL || '').replace(/\/+$/, ''),
+    apiKey: env.REDMINE_API_KEY || '',
+    host: env.REDMINE_MCP_HOST || DEFAULT_HOST,
+    port: Number(env.REDMINE_MCP_PORT || DEFAULT_PORT),
+    token: env.REDMINE_MCP_TOKEN || '',
+    downloadDir: env.REDMINE_DOWNLOAD_DIR || DEFAULT_DOWNLOAD_DIR,
+  };
+}
+
+function pickTransport(argv, env) {
+  const explicitHttp = argv.includes('--http');
+  const explicitStdio = argv.includes('--stdio');
+  if (explicitHttp && explicitStdio) {
+    console.error('Cannot combine --http and --stdio');
+    process.exit(1);
+  }
+  if (explicitHttp) return 'http';
+  if (explicitStdio) return 'stdio';
+  return env.REDMINE_MCP_TRANSPORT === 'stdio' ? 'stdio' : 'http';
+}
+
+// Every outbound request to Redmine goes through this single GET-only entry point.
+function redmineGet(target) {
+  return fetch(target, {
+    method: 'GET',
+    headers: {
+      'X-Redmine-API-Key': config.apiKey,
+      Accept: 'application/json',
+      'User-Agent': `${SERVER_NAME}/${SERVER_VERSION}`,
+    },
+  });
+}
+
+function buildUrl(pathname, params) {
+  const url = new URL(config.redmineUrl + pathname);
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      for (const entry of value) url.searchParams.append(key, String(entry));
+    } else {
+      url.searchParams.append(key, String(value));
+    }
+  }
+  return url;
+}
+
+function parseBodyText(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+function keptHeaders(headers) {
+  const kept = {};
+  const contentType = headers.get('content-type');
+  if (contentType) kept['content-type'] = contentType;
+  const etag = headers.get('etag');
+  if (etag) kept.etag = etag;
+  return kept;
+}
+
+async function getResource(pathname, params) {
+  const response = await redmineGet(buildUrl(pathname, params));
+  const body = parseBodyText(await response.text());
+  return {
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    headers: keptHeaders(response.headers),
+    body,
+  };
+}
+
+function pagingOption(args, query, name, fallback) {
+  const raw = args[name] !== undefined ? args[name] : query[name];
+  if (raw === undefined || raw === null) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > PAGE_OPTION_MAX) {
+    throw badParams(`${name} must be an integer between 1 and ${PAGE_OPTION_MAX}`);
+  }
+  return value;
+}
+
+async function collectPages(pathname, args, listKey, mapItem) {
+  const source = args.query && typeof args.query === 'object' && !Array.isArray(args.query) ? args.query : {};
+  const limit = pagingOption(args, source, 'limit', PAGE_SIZE_DEFAULT);
+  const maxPages = pagingOption(args, source, 'max_pages', PAGE_COUNT_DEFAULT);
+  const filters = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'max_pages') continue;
+    filters[key] = value;
+  }
+  const items = [];
+  let pages = 0;
+  let offset = 0;
+  let total = null;
+  let status = 200;
+  while (pages < maxPages) {
+    const response = await redmineGet(buildUrl(pathname, { ...filters, limit, offset }));
+    status = response.status;
+    if (!response.ok) break;
+    const body = parseBodyText(await response.text());
+    pages += 1;
+    const pageItems = body && Array.isArray(body[listKey]) ? body[listKey] : [];
+    for (const item of pageItems) items.push(mapItem ? mapItem(item) : item);
+    if (body && typeof body.total_count === 'number') total = body.total_count;
+    offset = pages * limit;
+    if (total === null || offset >= total) break;
+  }
+  const payload = { status, page_count: pages, item_count: items.length };
+  if (total !== null) payload.total_count = total;
+  payload.truncated = total !== null && offset < total;
+  payload.items = items;
+  return payload;
+}
+
+function joinList(value) {
+  if (!Array.isArray(value) || value.length === 0) return '';
+  return value.map(String).join(',');
+}
+
+function requireIdentifier(value) {
+  if (value === undefined || value === null || value === '') {
+    throw badParams('Required Redmine ID/identifier value is missing');
+  }
+  const id = String(value);
+  if (!SAFE_IDENTIFIER.test(id) || id === '.' || id === '..') {
+    throw badParams('Invalid Redmine ID/identifier value');
+  }
+  return id;
+}
+
+async function toolCurrentUser(args) {
+  const include = joinList(args.include);
+  const payload = await getResource('/users/current.json', include ? { include } : {});
+  const user = payload.body && typeof payload.body === 'object' ? payload.body.user : null;
+  if (user && typeof user === 'object') delete user.api_key;
+  return payload;
+}
+
+async function toolIssueStatuses() {
+  return getResource('/issue_statuses.json');
+}
+
+const ACTION_RESOURCES = {
+  redmine_issues: { path: '/issues', idField: 'issue_id', listKey: 'issues' },
+  redmine_projects: { path: '/projects', idField: 'project_id', listKey: 'projects' },
+};
+
+async function toolResourceAction(toolName, args) {
+  const resource = ACTION_RESOURCES[toolName];
+  const action = args.action;
+  if (typeof action !== 'string' || action === '') {
+    throw badParams(`${toolName}.action must be a non-empty string`);
+  }
+  if (action !== 'list' && action !== 'get') {
+    throw badParams(`${toolName}.action is not enabled by MCP server config: ${action}`);
+  }
+  if (action === 'list') {
+    return collectPages(`${resource.path}.json`, args, resource.listKey);
+  }
+  const id = requireIdentifier(args[resource.idField]);
+  const include = joinList(args.include);
+  return getResource(`${resource.path}/${encodeURIComponent(id)}.json`, include ? { include } : {});
+}
+
+function pickSearchResult(result) {
+  return {
+    id: result.id,
+    title: result.title,
+    type: result.type,
+    url: result.url,
+    description: result.description,
+    datetime: result.datetime,
+  };
+}
+
+const EMPTY_SEARCH_PAGE = { status: 200, page_count: 1, item_count: 0, total_count: 0, truncated: false, items: [] };
+
+async function toolSearch(args) {
+  const text = args.q === undefined || args.q === null ? '' : String(args.q);
+  if (text === '') return { ...EMPTY_SEARCH_PAGE, items: [] };
+  const filters = { q: text };
+  if (args.titles_only !== undefined && args.titles_only !== null) filters.titles_only = args.titles_only;
+  if (args.all_words !== undefined && args.all_words !== null) filters.all_words = args.all_words;
+  if (args.project_id !== undefined && args.project_id !== null && args.project_id !== '') filters.project_id = args.project_id;
+  return collectPages('/search.json', { ...args, query: filters }, 'results', pickSearchResult);
+}
+
+function withNote(payload, note) {
+  payload.saved_to = null;
+  payload.note = note;
+  return payload;
+}
+
+async function toolAttachment(args) {
+  const raw = args.attachment_id;
+  if (raw === undefined || raw === null || raw === '') {
+    throw badParams('Required Redmine ID/identifier value is missing');
+  }
+  const id = String(raw);
+  if (!DIGITS.test(id)) throw badParams('attachment_id must contain only digits');
+  const payload = await getResource(`/attachments/${id}.json`);
+  if (args.download === false || payload.ok !== true) return payload;
+  const meta = payload.body && typeof payload.body === 'object' ? payload.body.attachment : null;
+  if (!meta || typeof meta !== 'object') return payload;
+  const contentUrl = meta.content_url;
+  if (contentUrl === undefined || contentUrl === null || contentUrl === '') return payload;
+
+  let parsed;
+  try {
+    parsed = new URL(String(contentUrl));
+  } catch {
+    return withNote(payload, 'Download skipped: content_url is not a valid URL.');
+  }
+  if (parsed.host !== new URL(config.redmineUrl).host) {
+    return withNote(payload, 'Download skipped: content_url is on a different host.');
+  }
+  if (Number(meta.filesize) > MAX_ATTACHMENT_BYTES) {
+    return withNote(payload, `Download skipped: file is larger than ${MAX_ATTACHMENT_BYTES} bytes.`);
+  }
+  const response = await redmineGet(String(contentUrl));
+  if (!response.ok) return withNote(payload, `Download failed: HTTP ${response.status}.`);
+  const data = Buffer.from(await response.arrayBuffer());
+  const dir = path.resolve(config.downloadDir);
+  const safeName = String(meta.filename).replace(UNSAFE_FILENAME_CHARS, '_');
+  await fs.promises.mkdir(dir, { recursive: true });
+  const savedTo = path.join(dir, `${id}-${safeName}`);
+  await fs.promises.writeFile(savedTo, data);
+  payload.saved_to = savedTo;
+  payload.saved_bytes = data.length;
+  return payload;
+}
+
+const TOOL_HANDLERS = {
+  redmine_current_user: toolCurrentUser,
+  redmine_search: toolSearch,
+  redmine_issues: (args) => toolResourceAction('redmine_issues', args),
+  redmine_projects: (args) => toolResourceAction('redmine_projects', args),
+  redmine_issue_statuses: toolIssueStatuses,
+  redmine_attachments: toolAttachment,
+};
+
+function okResponse(id, result) {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function errorResponse(id, code, message) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+function toolResultContent(payload) {
+  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+}
+
+async function dispatch(message) {
+  const isMessageObject = message !== null && typeof message === 'object' && !Array.isArray(message);
+  const id = isMessageObject && 'id' in message ? message.id : null;
+  if (!isMessageObject || typeof message.method !== 'string') {
+    return errorResponse(id, -32600, 'Invalid Request');
+  }
+  if (!('id' in message)) return null;
+
+  const { method } = message;
+  try {
+    if (method === 'initialize') {
+      return okResponse(message.id, {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: {}, logging: {} },
+        serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+        instructions: '',
+      });
+    }
+    if (method === 'ping') return okResponse(message.id, {});
+    if (method === 'tools/list') return okResponse(message.id, { tools: TOOLS });
+    if (method === 'tools/call') {
+      const params = message.params && typeof message.params === 'object' && !Array.isArray(message.params) ? message.params : {};
+      const name = params.name;
+      const handler = Object.prototype.hasOwnProperty.call(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : null;
+      if (!handler) throw badParams(`Unknown tool: ${name}`);
+      const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+      return okResponse(message.id, toolResultContent(await handler(args)));
+    }
+    throw new RequestError(-32601, `Method not found: ${method}`);
+  } catch (error) {
+    if (error instanceof RequestError) return errorResponse(message.id, error.code, error.message);
+    return errorResponse(message.id, -32603, error && error.message ? error.message : String(error));
+  }
+}
+
+function startHttpServer() {
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    const send = (status, body, headers) => {
+      response.writeHead(status, headers || {});
+      response.end(body);
+    };
+
+    if (url.pathname === '/health') {
+      send(200, 'ok');
+      return;
+    }
+    if (request.headers.authorization !== `Bearer ${config.token}`) {
+      send(401);
+      return;
+    }
+    if (url.pathname !== '/mcp') {
+      send(404);
+      return;
+    }
+    if (request.method === 'DELETE') {
+      send(200);
+      return;
+    }
+    if (request.method !== 'POST') {
+      send(405, undefined, { Allow: 'POST, DELETE' });
+      return;
+    }
+
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    let message;
+    try {
+      message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      send(400, JSON.stringify(errorResponse(null, -32700, 'Parse error')), { 'Content-Type': 'application/json' });
+      return;
+    }
+
+    try {
+      if (Array.isArray(message)) {
+        const answers = (await Promise.all(message.map((entry) => dispatch(entry)))).filter((answer) => answer !== null);
+        if (answers.length === 0) {
+          send(202);
+          return;
+        }
+        send(200, JSON.stringify(answers), { 'Content-Type': 'application/json' });
+      } else {
+        const answer = await dispatch(message);
+        if (answer === null) {
+          send(202);
+          return;
+        }
+        send(200, JSON.stringify(answer), { 'Content-Type': 'application/json' });
+      }
+    } catch (error) {
+      send(500, JSON.stringify(errorResponse(null, -32603, error && error.message ? error.message : String(error))), {
+        'Content-Type': 'application/json',
+      });
+    }
+  });
+  server.listen(config.port, config.host, () => {
+    console.error(`${SERVER_NAME} http on ${config.host}:${config.port}`);
+  });
+}
+
+const FRAME_HEADER = Buffer.from('content-length:');
+const FRAME_BOUNDARY = Buffer.from('\r\n\r\n');
+
+function startStdioServer() {
+  let pendingBuffer = Buffer.alloc(0);
+  let pendingRequests = 0;
+  let inputEnded = false;
+
+  const finishIfIdle = () => {
+    if (!inputEnded || pendingRequests > 0) return;
+    process.stdout.write('', () => process.exit(0));
+  };
+
+  const writeAnswer = (answer, framed) => {
+    const text = JSON.stringify(answer);
+    if (framed) {
+      process.stdout.write(`Content-Length: ${Buffer.byteLength(text, 'utf8')}\r\n\r\n${text}`);
+    } else {
+      process.stdout.write(`${text}\n`);
+    }
+  };
+
+  const handleMessage = (message, framed) => {
+    pendingRequests += 1;
+    dispatch(message)
+      .then((answer) => {
+        if (answer !== null) writeAnswer(answer, framed);
+      })
+      .catch((error) => {
+        writeAnswer(errorResponse(null, -32603, error && error.message ? error.message : String(error)), framed);
+      })
+      .then(() => {
+        pendingRequests -= 1;
+        finishIfIdle();
+      });
+  };
+
+  const handleRaw = (raw, framed) => {
+    let message;
+    try {
+      message = JSON.parse(raw);
+    } catch (error) {
+      writeAnswer(errorResponse(null, -32700, `Parse error: ${error.message}`), framed);
+      return;
+    }
+    handleMessage(message, framed);
+  };
+
+  const startsWithFrameHeader = () =>
+    pendingBuffer.length >= FRAME_HEADER.length
+    && pendingBuffer.subarray(0, FRAME_HEADER.length).toString('latin1').toLowerCase() === 'content-length:';
+
+  const drain = () => {
+    for (;;) {
+      if (startsWithFrameHeader()) {
+        const boundary = pendingBuffer.indexOf(FRAME_BOUNDARY);
+        if (boundary === -1) return;
+        const header = pendingBuffer.subarray(0, boundary).toString('latin1');
+        const match = /content-length:\s*(\d+)/i.exec(header);
+        const bodyStart = boundary + FRAME_BOUNDARY.length;
+        if (!match) {
+          pendingBuffer = pendingBuffer.subarray(bodyStart);
+          continue;
+        }
+        const length = Number(match[1]);
+        if (pendingBuffer.length < bodyStart + length) return;
+        const raw = pendingBuffer.subarray(bodyStart, bodyStart + length).toString('utf8');
+        pendingBuffer = pendingBuffer.subarray(bodyStart + length);
+        handleRaw(raw, true);
+        continue;
+      }
+      const newline = pendingBuffer.indexOf(0x0a);
+      if (newline === -1) return;
+      const raw = pendingBuffer.subarray(0, newline).toString('utf8').trim();
+      pendingBuffer = pendingBuffer.subarray(newline + 1);
+      if (!raw) continue;
+      handleRaw(raw, false);
+    }
+  };
+
+  process.stdin.on('data', (chunk) => {
+    pendingBuffer = Buffer.concat([pendingBuffer, chunk]);
+    drain();
+  });
+  process.stdin.on('end', () => {
+    inputEnded = true;
+    finishIfIdle();
+  });
+  process.stdin.resume();
+}
+
+function main() {
+  const transport = pickTransport(process.argv.slice(2), process.env);
+  config = loadConfig(process.env);
+  if (!config.redmineUrl) {
+    console.error('Missing REDMINE_URL in the MCP server config environment.');
+    process.exit(1);
+  }
+  if (!config.apiKey) {
+    console.error('Missing REDMINE_API_KEY in the MCP server config environment.');
+    process.exit(1);
+  }
+  if (transport === 'http') {
+    if (!config.token) {
+      console.error('REDMINE_MCP_TOKEN is required');
+      process.exit(1);
+    }
+    startHttpServer();
+  } else {
+    startStdioServer();
+  }
+}
+
+main();

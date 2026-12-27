@@ -1,0 +1,14 @@
+{
+  "name": "redmine-mcp-server",
+  "version": "0.1.3",
+  "description": "Read-only Redmine MCP server (HTTP by default, stdio optional), single file, no dependencies.",
+  "type": "commonjs",
+  "main": "./server.js",
+  "bin": {
+    "redmine-mcp-server": "./server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}
