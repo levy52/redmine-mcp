@@ -1,0 +1,192 @@
+# redmine-mcp
+
+Read-only Model Context Protocol (MCP) server for Redmine.
+
+Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HTTP (default) or stdio, calls the public Redmine REST API with `X-Redmine-API-Key`, and never sends anything but GET to Redmine.
+
+## Tools
+
+Six tools, all read-only:
+
+| Tool | What it does |
+| --- | --- |
+| `redmine_current_user` | Logged-in Redmine user (id, name, login). Optional `include`: `memberships`, `groups`. The `api_key` field is removed from the response. |
+| `redmine_search` | Full-text search of issues. Returns `id`, `title`, `url`, `snippet`, `date`. Options: `q` (required), `project_id`, `titles_only`, `all_words`, `limit`, `max_pages`. Empty or missing `q` returns an empty list without calling Redmine. |
+| `redmine_issues` | `action=list`: filtered list, `query` holds Redmine filters (`assigned_to_id:"me"`, `status_id:"*"`, `sort`, ...). `action=get`: one issue by `issue_id`, optional `include` (`journals`, `attachments`, `relations`, `children`, `watchers`, `changesets`). |
+| `redmine_projects` | `action=list`: projects list. `action=get`: one project by `project_id` (id or identifier), optional `include` (`trackers`, `issue_categories`, `enabled_modules`, `time_entry_activities`). |
+| `redmine_issue_statuses` | All issue statuses (`id`, `name`, `is_closed`); use the ids as `status_id` in `redmine_issues`. |
+| `redmine_attachments` | Downloads an attachment to the local attachments directory and returns its metadata plus `saved_to`. `attachment_id` (digits only), `download` (default `true`; `false` returns metadata only). Files over 50 MB are skipped, and a `content_url` pointing outside the Redmine host is never fetched. |
+
+Payload shapes:
+
+- Single-resource tools return `{"ok", "status", "statusText", "headers": {"content-type", "etag"}, "body"}`. HTTP 4xx/5xx from Redmine is returned as a normal tool result with `ok: false`, not as an MCP error.
+- List tools return `{"status", "page_count", "item_count", "total_count", "truncated", "items"}`. `total_count` is omitted when Redmine did not supply one.
+- `redmine_attachments` adds `saved_to` (absolute path) and `saved_bytes`, or `saved_to: null` with a `note` when the download was skipped or failed.
+
+Pagination: `limit` is the page size (default 100, allowed 1-1000; Redmine caps pages at 100 items) and `max_pages` is the number of pages to fetch (default 10, allowed 1-1000). Both can be given top-level or inside `query`; the top-level value wins. Remaining `query` keys are sent to Redmine as query-string parameters: arrays become repeated keys, other values are stringified. `limit` and `max_pages` are consumed and never forwarded.
+
+## Environment variables
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `REDMINE_URL` | yes | - | Redmine base URL, e.g. `https://redmine.example.com` |
+| `REDMINE_API_KEY` | yes | - | Redmine API key, sent as `X-Redmine-API-Key` |
+| `REDMINE_MCP_HOST` | no | `127.0.0.1` | HTTP listen address |
+| `REDMINE_MCP_PORT` | no | `6791` | HTTP listen port |
+| `REDMINE_MCP_TOKEN` | yes in HTTP mode | - | Bearer token required by `POST /mcp` |
+| `REDMINE_DOWNLOAD_DIR` | no | `<homedir>/.cache/redmine-mcp/attachments` | Where attachments are saved |
+| `REDMINE_MCP_TRANSPORT` | no | `http` | `http` or `stdio` |
+
+Missing `REDMINE_URL` or `REDMINE_API_KEY` prints a message to stderr and exits with code 1. Missing `REDMINE_MCP_TOKEN` in HTTP mode prints `REDMINE_MCP_TOKEN is required` and exits with code 1.
+
+## Running
+
+HTTP (default; `/health` gives 200 without auth, `POST /mcp` needs `Authorization: Bearer <token>`):
+
+```sh
+REDMINE_URL=https://redmine.example.com \
+REDMINE_API_KEY=your-api-key \
+REDMINE_MCP_TOKEN=some-long-random-token \
+node server.js
+```
+
+stdout is not used in HTTP mode; the listen log goes to stderr.
+
+stdio (no token needed):
+
+```sh
+REDMINE_URL=https://redmine.example.com REDMINE_API_KEY=your-api-key node server.js --stdio
+```
+
+Flags: `--stdio` selects stdio, `--http` is the default and wins over `REDMINE_MCP_TRANSPORT=stdio`, `--http --stdio` together prints `Cannot combine --http and --stdio` and exits 1.
+
+HTTP endpoints:
+
+- `GET /health` -> `200` body `ok`, no authentication.
+- `POST /mcp` with `Authorization: Bearer <token>` -> JSON-RPC 2.0, single message or batch array. Notifications (and batches with only notifications, and `[]`) get `202` with an empty body.
+- `DELETE /mcp` -> `200`.
+- Any other method on `/mcp` -> `405` with `Allow: POST, DELETE`.
+- Wrong path -> `404`, missing/wrong token -> `401`, invalid JSON -> `400` with a `-32700` JSON-RPC error.
+
+stdio accepts both newline-delimited JSON and `Content-Length: N\r\n\r\n<body>` frames, and answers in the framing the request used.
+
+## Client configuration
+
+### Cursor, stdio
+
+```json
+{
+  "mcpServers": {
+    "redmine": {
+      "command": "node",
+      "args": ["/absolute/path/to/redmine-mcp/server.js", "--stdio"],
+      "env": {
+        "REDMINE_URL": "https://redmine.example.com",
+        "REDMINE_API_KEY": "your-api-key"
+      }
+    }
+  }
+}
+```
+
+### Cursor, HTTP
+
+```json
+{
+  "mcpServers": {
+    "redmine": {
+      "url": "http://127.0.0.1:6791/mcp",
+      "headers": {
+        "Authorization": "Bearer some-long-random-token"
+      }
+    }
+  }
+}
+```
+
+### OpenCode, HTTP
+
+```json
+{
+  "mcp": {
+    "redmine": {
+      "type": "remote",
+      "url": "http://127.0.0.1:6791/mcp",
+      "headers": {
+        "Authorization": "Bearer some-long-random-token"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+### OpenCode, stdio
+
+```json
+{
+  "mcp": {
+    "redmine": {
+      "type": "local",
+      "command": ["node", "/absolute/path/to/redmine-mcp/server.js", "--stdio"],
+      "environment": {
+        "REDMINE_URL": "https://redmine.example.com",
+        "REDMINE_API_KEY": "your-api-key"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+## Running as a systemd user service
+
+The repository ships a hardened unit in `deploy/`, with an installer:
+
+```sh
+deploy/install.sh
+```
+
+The first run creates `~/.config/redmine-mcp/env` (mode 600) from `deploy/env.example` and stops so you can fill in `REDMINE_URL`, `REDMINE_API_KEY` and `REDMINE_MCP_TOKEN`. Run it again to install and start the service. The script copies `server.js` to `~/.local/share/redmine-mcp/`, writes `~/.config/systemd/user/redmine-mcp.service`, enables it and restarts it. It uses `/usr/bin/node` (or `NODE_BIN=/path/to/node`); a Node from nvm is not recommended because its path changes with the version. Node 18 or newer is required.
+
+Useful commands:
+
+```sh
+systemctl --user status redmine-mcp
+journalctl --user-unit redmine-mcp -f
+systemctl --user restart redmine-mcp
+```
+
+Use `--user-unit`, not `-u`: user-service output is stored in the system journal, and `journalctl --user -u` only looks at a per-user journal file that does not exist when the journal is volatile.
+
+To keep the service running after you log out: `loginctl enable-linger "$USER"`.
+
+What the unit does, according to `systemd.service(5)` and `systemd.exec(5)`:
+
+- Output goes to journald; there is no `StandardError=null`.
+- `Restart=on-failure` with `RestartSec=2` and at most 5 starts per minute (`StartLimitBurst`).
+- The root file system and the home directory are read-only. The only writable path is `~/.cache/redmine-mcp` (`CacheDirectory=`), where attachments are saved. `/tmp` is private, devices and kernel interfaces are hidden, new privileges are blocked, address families are limited to IPv4, IPv6 and Unix sockets, and system calls are filtered to `@system-service` without `@privileged` and `@resources`.
+- Files the service creates are readable only by you (`UMask=0077`).
+
+Check the result with `systemd-analyze --user security redmine-mcp.service`. The shipped unit scores about 3.7 ("OK"); the remaining exposure comes from the things the server needs: network access and a writable cache directory.
+
+### Custom attachments directory
+
+If `REDMINE_DOWNLOAD_DIR` points outside `~/.cache/redmine-mcp`, the sandbox must allow writing there. Create a drop-in with `systemctl --user edit redmine-mcp` and add:
+
+```ini
+[Service]
+ReadWritePaths=/path/to/attachments
+```
+
+## Getting the Redmine API key
+
+In Redmine go to **My account** (Polish UI: **Moje konto**) and click **API key** / **Klucz dostępu API**; if it is not shown, press **Show** / **Pokaż**. Use it as `REDMINE_API_KEY`.
+
+## Read-only
+
+The server has no write endpoints at all; every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
+
+## Compatibility
+
+The tool names, descriptions and input schemas are kept compatible with [`@pavelsmith/redmine-mcp`](https://www.npmjs.com/package/@pavelsmith/redmine-mcp) (MIT), so existing prompts and client configurations keep working. The server code itself is a separate implementation.
