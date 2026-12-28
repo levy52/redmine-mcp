@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Redmine</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <header class="top">
+        <div class="title-row">
+          <h1>Redmine</h1>
+          <button id="refresh" type="button" class="button">Refresh</button>
+        </div>
+        <div id="user-line" class="user-line"></div>
+        <input
+          id="search"
+          class="search"
+          type="search"
+          placeholder="Search title or #number"
+          aria-label="Search by title or issue number"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <label class="check-row">
+          <input id="mine" type="checkbox" checked />
+          <span>Only my issues</span>
+        </label>
+      </header>
+      <div id="error" class="banner error" role="alert" hidden></div>
+      <div id="notice" class="banner notice" role="status" hidden></div>
+      <section id="list-view" aria-label="Issues">
+        <div id="list-summary" class="summary"></div>
+        <div id="list" class="list"></div>
+      </section>
+      <section id="detail-view" aria-label="Issue details" hidden></section>
+      <div id="lightbox" class="lightbox" hidden>
+        <button id="lightbox-close" type="button" class="button lightbox-close">Close</button>
+        <img id="lightbox-img" alt="" />
+      </div>
+    </main>
+    <script src="./main.js"></script>
+  </body>
+</html>
