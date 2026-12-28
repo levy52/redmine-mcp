@@ -1,0 +1,695 @@
+import http from "node:http";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT || 0);
+const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
+const MCP_HINT =
+  "Configure the redmine MCP server in ~/.config/opencode/opencode.jsonc under mcp.servers.redmine (url and headers.Authorization), or set REDMINE_MCP_URL and REDMINE_MCP_TOKEN.";
+
+const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
+const MAX_TEXT_CHARS = 200000;
+const MCP_TIMEOUT_MS = 60000;
+const MCP_TOOL_TIMEOUT_MS = 180000;
+const LIST_LIMIT = 100;
+const LIST_MAX_PAGES = 5;
+
+if (!PORT || !TOKEN) {
+  console.error("[redmine-issues] missing OPENCHAMBER_SERVICE_PORT or OPENCHAMBER_SERVICE_TOKEN");
+  process.exit(1);
+}
+
+class McpUnavailableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "McpUnavailableError";
+  }
+}
+
+class RedmineError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "RedmineError";
+  }
+}
+
+function stripJsonComments(text) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      out += "\n";
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      let j = i + 2;
+      while (j < text.length && !(text[j] === "*" && text[j + 1] === "/")) j += 1;
+      i = j + 1;
+      out += " ";
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function stripTrailingCommas(text) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && (text[j] === " " || text[j] === "\t" || text[j] === "\r" || text[j] === "\n")) j += 1;
+      if (text[j] === "}" || text[j] === "]") continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function parseJsonc(text) {
+  const withoutBom = text.replace(/^\uFEFF/, "");
+  return JSON.parse(stripTrailingCommas(stripJsonComments(withoutBom)));
+}
+
+async function readOpenCodeConfig() {
+  const configDir = path.join(os.homedir(), ".config", "opencode");
+  const candidates = [path.join(configDir, "opencode.jsonc"), path.join(configDir, "opencode.json")];
+
+  for (const file of candidates) {
+    let text;
+    try {
+      text = await fsp.readFile(file, "utf8");
+    } catch (error) {
+      if (error && error.code === "ENOENT") continue;
+      throw new McpUnavailableError(`Cannot read OpenCode config: ${error && error.message ? error.message : "read failed"}`);
+    }
+
+    try {
+      return parseJsonc(text);
+    } catch (error) {
+      throw new McpUnavailableError(`Cannot parse ${path.basename(file)}: ${error && error.message ? error.message : "parse failed"}`);
+    }
+  }
+
+  return null;
+}
+
+function findAuthorization(headers) {
+  if (!headers || typeof headers !== "object") return "";
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "authorization" && typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+async function resolveMcpConfig() {
+  const envUrl = String(process.env.REDMINE_MCP_URL || "").trim();
+  const envToken = String(process.env.REDMINE_MCP_TOKEN || "").trim();
+
+  let fileUrl = "";
+  let fileAuthorization = "";
+
+  if (!envUrl || !envToken) {
+    const config = await readOpenCodeConfig();
+    const mcp = config && typeof config === "object" ? config.mcp : null;
+    const entry =
+      mcp && typeof mcp === "object"
+        ? (mcp.servers && typeof mcp.servers === "object" ? mcp.servers.redmine : null) ||
+          (mcp.redmine && typeof mcp.redmine === "object" ? mcp.redmine : null)
+        : null;
+
+    if (entry && typeof entry === "object") {
+      if (typeof entry.url === "string") fileUrl = entry.url.trim();
+      fileAuthorization = findAuthorization(entry.headers);
+    }
+  }
+
+  const url = envUrl || fileUrl;
+  const authorization = envToken
+    ? /^bearer\s/i.test(envToken)
+      ? envToken
+      : `Bearer ${envToken}`
+    : fileAuthorization;
+
+  if (!url || !authorization) {
+    throw new McpUnavailableError("Redmine MCP is not configured.");
+  }
+
+  return { url, authorization };
+}
+
+let rpcSequence = 0;
+
+async function mcpPost(config, payload, expectsResponse, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    let response;
+    try {
+      response = await fetch(config.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: config.authorization,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const reason = error && error.name === "AbortError" ? "timed out" : "connection failed";
+      throw new McpUnavailableError(`Cannot reach Redmine MCP: ${reason}.`);
+    }
+
+    let text = "";
+    try {
+      text = await response.text();
+    } catch (error) {
+      const reason = error && error.name === "AbortError" ? "timed out" : "response failed";
+      throw new McpUnavailableError(`Cannot read Redmine MCP response: ${reason}.`);
+    }
+
+    if (!response.ok) {
+      throw new McpUnavailableError(`Redmine MCP returned HTTP ${response.status}.`);
+    }
+
+    if (!expectsResponse) return null;
+    if (!text) throw new McpUnavailableError("Redmine MCP returned an empty response.");
+
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new McpUnavailableError("Redmine MCP returned invalid JSON.");
+    }
+
+    if (data && data.error) {
+      const message = typeof data.error.message === "string" ? data.error.message : "request failed";
+      throw new McpUnavailableError(`Redmine MCP error: ${message}`);
+    }
+
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callTool(name, args) {
+  const config = await resolveMcpConfig();
+
+  await mcpPost(
+    config,
+    {
+      jsonrpc: "2.0",
+      id: `init-${++rpcSequence}`,
+      method: "initialize",
+      params: {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "openchamber-redmine-issues", version: "1.0.0" },
+      },
+    },
+    true,
+    MCP_TIMEOUT_MS,
+  );
+
+  await mcpPost(
+    config,
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    false,
+    MCP_TIMEOUT_MS,
+  );
+
+  const message = await mcpPost(
+    config,
+    {
+      jsonrpc: "2.0",
+      id: `call-${++rpcSequence}`,
+      method: "tools/call",
+      params: { name, arguments: args },
+    },
+    true,
+    MCP_TOOL_TIMEOUT_MS,
+  );
+
+  const content = Array.isArray(message && message.result && message.result.content)
+    ? message.result.content[0]
+    : null;
+  const text = content && typeof content.text === "string" ? content.text : null;
+  if (!text) throw new McpUnavailableError("Redmine MCP returned no tool output.");
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new McpUnavailableError("Redmine MCP returned non-JSON tool output.");
+  }
+
+  if (data && data.ok === false) {
+    const status = data.status ? `HTTP ${data.status}${data.statusText ? ` ${data.statusText}` : ""}` : "an error";
+    throw new RedmineError(`Redmine returned ${status}.`);
+  }
+
+  if (data && typeof data.status === "number" && data.status >= 400) {
+    throw new RedmineError(`Redmine returned HTTP ${data.status}${data.statusText ? ` ${data.statusText}` : ""}.`);
+  }
+
+  return data;
+}
+
+function baseUrlFromUrl(urlText) {
+  try {
+    const url = new URL(urlText);
+    let pathname = url.pathname.replace(/\/+$/, "");
+    pathname = pathname.replace(/\/issues\/\d+$/i, "").replace(/\/attachments\/.*$/i, "");
+    pathname = pathname.replace(/\/+$/, "");
+    return `${url.origin}${pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+function searchWords(subject) {
+  return String(subject || "")
+    .split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((word) => word.length >= 2);
+}
+
+async function resolveBaseUrl(issue) {
+  const words = searchWords(issue && issue.subject);
+  const queries = [];
+  if (words.length) queries.push(words.slice(0, 4).join(" ").slice(0, 80));
+  if (words.length > 1) queries.push(words[0].slice(0, 80));
+
+  for (const q of queries) {
+    let result;
+    try {
+      result = await callTool("redmine_search", {
+        q,
+        titles_only: true,
+        all_words: false,
+        limit: 5,
+        max_pages: 1,
+      });
+    } catch (error) {
+      if (error instanceof McpUnavailableError) throw error;
+      continue;
+    }
+    const item = Array.isArray(result.items) ? result.items.find((row) => row && typeof row.url === "string" && row.url) : null;
+    if (item) {
+      const base = baseUrlFromUrl(item.url);
+      if (base) return base;
+    }
+  }
+
+  const attachments = Array.isArray(issue && issue.attachments) ? issue.attachments : [];
+  for (const attachment of attachments) {
+    if (attachment && typeof attachment.content_url === "string") {
+      const base = baseUrlFromUrl(attachment.content_url);
+      if (base) return base;
+    }
+  }
+
+  return "";
+}
+
+function normalizeMime(value) {
+  if (typeof value !== "string") return "";
+  return value.split(";")[0].trim().toLowerCase();
+}
+
+function extensionOf(filename) {
+  const name = String(filename || "");
+  const base = name.split("/").pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "tif", "tiff", "svg"]);
+const TEXT_EXTENSIONS = new Set([
+  "txt", "text", "log", "csv", "tsv", "json", "xml", "md", "markdown", "yaml", "yml",
+  "ini", "conf", "cfg", "htaccess", "js", "mjs", "cjs", "ts", "css", "html", "htm",
+  "php", "sql", "sh", "bash", "py", "rb", "go", "rs", "java", "c", "h", "cpp", "hpp",
+]);
+const TEXT_MIMES = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/x-javascript",
+  "application/x-httpd-php",
+  "application/sql",
+  "image/svg+xml",
+]);
+
+function classifyAttachment(attachment) {
+  const filename = String((attachment && attachment.filename) || "");
+  const mime = normalizeMime(attachment && attachment.content_type);
+  const ext = extensionOf(filename);
+  const lowerName = filename.toLowerCase();
+
+  if (mime.startsWith("image/")) return { kind: "image", mime };
+  if (mime.startsWith("text/") || TEXT_MIMES.has(mime)) return { kind: "text", mime: mime || "text/plain" };
+  if (IMAGE_EXTENSIONS.has(ext)) return { kind: "image", mime: `image/${ext === "jpg" ? "jpeg" : ext}` };
+  if (TEXT_EXTENSIONS.has(ext) || lowerName === "htaccess" || lowerName.startsWith(".htaccess")) {
+    return { kind: "text", mime: mime || "text/plain" };
+  }
+  return { kind: "other", mime: mime || "application/octet-stream" };
+}
+
+function attachmentMeta(attachment, fallbackId) {
+  return {
+    id: attachment && attachment.id !== undefined ? attachment.id : Number(fallbackId),
+    filename: attachment && typeof attachment.filename === "string" ? attachment.filename : "",
+    filesize: attachment && typeof attachment.filesize === "number" ? attachment.filesize : null,
+    content_type: attachment && attachment.content_type ? attachment.content_type : null,
+    description: attachment && typeof attachment.description === "string" ? attachment.description : "",
+    author: attachment && attachment.author && attachment.author.name ? attachment.author.name : "",
+    created_on: attachment && attachment.created_on ? attachment.created_on : null,
+    content_url: attachment && attachment.content_url ? attachment.content_url : null,
+  };
+}
+
+function send(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+function sendError(res, error) {
+  if (error instanceof McpUnavailableError) {
+    send(res, 503, {
+      error: "Redmine MCP unavailable",
+      hint: MCP_HINT,
+      detail: error.message,
+    });
+    return;
+  }
+
+  if (error instanceof RedmineError) {
+    send(res, 502, { error: error.message });
+    return;
+  }
+
+  send(res, 500, { error: error && error.message ? error.message : "Internal error" });
+}
+
+async function handleMe(res) {
+  const data = await callTool("redmine_current_user", {});
+  const user = data && data.body && data.body.user;
+  if (!user || typeof user !== "object") throw new RedmineError("Redmine returned no current user.");
+  const fullName = [user.firstname, user.lastname].filter(Boolean).join(" ").trim();
+  send(res, 200, {
+    user: {
+      id: user.id,
+      login: user.login || "",
+      name: fullName || user.login || "",
+    },
+  });
+}
+
+async function handleIssues(res, url) {
+  const mine = url.searchParams.get("mine") !== "0";
+  const query = { status_id: "open", sort: "updated_on:desc" };
+  if (mine) query.assigned_to_id = "me";
+
+  const data = await callTool("redmine_issues", {
+    action: "list",
+    query,
+    limit: LIST_LIMIT,
+    max_pages: LIST_MAX_PAGES,
+  });
+
+  const items = Array.isArray(data && data.items) ? data.items : [];
+  const rows = items.map((issue) => ({
+    id: issue.id,
+    subject: issue.subject || "",
+    project: issue.project && issue.project.name ? issue.project.name : "",
+    tracker: issue.tracker && issue.tracker.name ? issue.tracker.name : "",
+    status: issue.status && issue.status.name ? issue.status.name : "",
+    priority: issue.priority && issue.priority.name ? issue.priority.name : "",
+    assigned_to: issue.assigned_to && issue.assigned_to.name ? issue.assigned_to.name : "",
+    created_on: issue.created_on || null,
+    updated_on: issue.updated_on || null,
+    due_date: issue.due_date || null,
+  }));
+
+  send(res, 200, {
+    items: rows,
+    item_count: typeof data.item_count === "number" ? data.item_count : rows.length,
+    total_count: typeof data.total_count === "number" ? data.total_count : rows.length,
+    truncated: Boolean(data.truncated),
+    mine,
+  });
+}
+
+async function handleIssue(res, url) {
+  const id = String(url.searchParams.get("id") || "").trim();
+  if (!/^\d+$/.test(id)) {
+    send(res, 400, { error: "Issue id must be a number." });
+    return;
+  }
+
+  const data = await callTool("redmine_issues", {
+    action: "get",
+    issue_id: id,
+    include: ["journals", "attachments", "relations", "children"],
+  });
+  const rawIssue = data && data.body && data.body.issue;
+  if (!rawIssue || typeof rawIssue !== "object") throw new RedmineError("Redmine returned no issue.");
+
+  const journals = Array.isArray(rawIssue.journals)
+    ? [...rawIssue.journals].sort((a, b) => {
+        const left = Date.parse((a && a.created_on) || "") || 0;
+        const right = Date.parse((b && b.created_on) || "") || 0;
+        return left - right;
+      })
+    : [];
+
+  const issue = { ...rawIssue, journals };
+  const baseUrl = await resolveBaseUrl(issue);
+  const issueId = rawIssue.id !== undefined ? rawIssue.id : id;
+
+  send(res, 200, {
+    issue,
+    baseUrl,
+    url: baseUrl ? `${baseUrl}/issues/${issueId}` : null,
+  });
+}
+
+async function handleAttachment(res, url) {
+  const id = String(url.searchParams.get("id") || "").trim();
+  if (!/^\d+$/.test(id)) {
+    send(res, 400, { error: "Attachment id must be a number." });
+    return;
+  }
+
+  const data = await callTool("redmine_attachments", { attachment_id: id });
+  const attachment = data && data.body && data.body.attachment ? data.body.attachment : {};
+  const meta = attachmentMeta(attachment, id);
+  const savedTo = typeof data.saved_to === "string" && data.saved_to ? data.saved_to : "";
+  const note = typeof data.note === "string" && data.note ? data.note : "";
+
+  if (!savedTo) {
+    send(res, 200, {
+      attachment: meta,
+      saved_to: null,
+      kind: "other",
+      note: note || "The file was not downloaded.",
+    });
+    return;
+  }
+
+  const type = classifyAttachment(meta);
+
+  if (type.kind === "image") {
+    let stat;
+    try {
+      stat = await fsp.stat(savedTo);
+    } catch {
+      send(res, 200, {
+        attachment: meta,
+        saved_to: savedTo,
+        kind: "other",
+        note: "The saved file is not readable.",
+      });
+      return;
+    }
+
+    if (stat.size > MAX_IMAGE_PREVIEW_BYTES) {
+      send(res, 200, {
+        attachment: meta,
+        saved_to: savedTo,
+        kind: "other",
+        note: `Image is too large to preview (${stat.size} bytes).`,
+      });
+      return;
+    }
+
+    let buffer;
+    try {
+      buffer = await fsp.readFile(savedTo);
+    } catch {
+      send(res, 200, {
+        attachment: meta,
+        saved_to: savedTo,
+        kind: "other",
+        note: "The saved file is not readable.",
+      });
+      return;
+    }
+
+    const mime = type.mime || "application/octet-stream";
+    send(res, 200, {
+      attachment: meta,
+      saved_to: savedTo,
+      kind: "image",
+      mime,
+      data_url: `data:${mime};base64,${buffer.toString("base64")}`,
+    });
+    return;
+  }
+
+  if (type.kind === "text") {
+    let buffer;
+    try {
+      buffer = await fsp.readFile(savedTo);
+    } catch {
+      send(res, 200, {
+        attachment: meta,
+        saved_to: savedTo,
+        kind: "other",
+        note: "The saved file is not readable.",
+      });
+      return;
+    }
+
+    if (buffer.subarray(0, 4096).includes(0)) {
+      send(res, 200, {
+        attachment: meta,
+        saved_to: savedTo,
+        kind: "other",
+        note: "The file looks binary and is not shown as text.",
+      });
+      return;
+    }
+
+    let text = buffer.toString("utf8");
+    const truncated = text.length > MAX_TEXT_CHARS;
+    if (truncated) text = text.slice(0, MAX_TEXT_CHARS);
+
+    send(res, 200, {
+      attachment: meta,
+      saved_to: savedTo,
+      kind: "text",
+      mime: type.mime || "text/plain",
+      text,
+      truncated,
+    });
+    return;
+  }
+
+  send(res, 200, {
+    attachment: meta,
+    saved_to: savedTo,
+    kind: "other",
+    ...(note ? { note } : {}),
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+    send(res, 401, { error: "unauthorized" });
+    return;
+  }
+
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+  if (req.method !== "GET") {
+    send(res, 405, { error: "method not allowed" });
+    return;
+  }
+
+  try {
+    if (url.pathname === "/health") {
+      send(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === "/me") {
+      await handleMe(res);
+      return;
+    }
+    if (url.pathname === "/issues") {
+      await handleIssues(res, url);
+      return;
+    }
+    if (url.pathname === "/issue") {
+      await handleIssue(res, url);
+      return;
+    }
+    if (url.pathname === "/attachment") {
+      await handleAttachment(res, url);
+      return;
+    }
+    send(res, 404, { error: "not found" });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`[redmine-issues] ${PORT}`);
+});
