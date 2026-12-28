@@ -35,6 +35,10 @@ Approve the requested `service` and `prompt` permissions. The **Redmine** panel 
 
 There is no build step and no npm dependencies. `panel/main.js` is a classic browser script loaded by `panel/index.html`; `service/main.js` runs directly in the Node host runtime. Changes to these files take effect without rebuilding OpenChamber.
 
+## Updates
+
+OpenChamber checks for updates by reading `version` from the `package.json` in the repository root and comparing it with the installed version. An update is offered only when the published version is higher, so bump `version` in every commit that changes the panel or the service. Use **Check for updates** in **Settings → Extensions** to skip the one-hour check interval.
+
 ## Service routes
 
 All routes require the host bearer token and only answer `GET`:

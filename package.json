@@ -1,6 +1,6 @@
 {
   "name": "redmine-issues",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "OpenChamber panel for reading Redmine issues through the Redmine MCP server: my issues, issue details with comments and attachments, insert into chat.",
   "license": "MIT",
