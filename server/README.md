@@ -1,12 +1,12 @@
 # redmine-mcp
 
-Model Context Protocol (MCP) server for Redmine. Read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log`).
+Model Context Protocol (MCP) server for Redmine. Read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`).
 
 Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HTTP (default) or stdio and calls the public Redmine REST API with `X-Redmine-API-Key`. By default it never sends anything but GET to Redmine; write mode is described below.
 
 ## Tools
 
-Six read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log`, see Write mode):
+Six read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`, see Write mode):
 
 | Tool | What it does |
 | --- | --- |
@@ -32,6 +32,7 @@ By default the server is read-only. Setting `REDMINE_ALLOW_WRITE=1` enables writ
 Write tools (listed only when `REDMINE_ALLOW_WRITE=1`):
 
 - `redmine_time_log` - adds one time entry to an issue. Parameters: `issue_id` (digits), `hours` (> 0 and <= 24), `activity_id` (positive integer; list with `redmine_projects` `include=time_entry_activities`), optional `spent_on` (`YYYY-MM-DD`, default today decided by Redmine), optional `comments` (max 1024 characters). After saving it re-reads the entry and returns `created`, `verified`, `time_entry` and `mismatches`.
+- `redmine_issue_add_note` - adds one comment (journal note) to an issue; it does not change status, assignee, other fields or time. Parameters: `issue_id` (digits), `notes` (1 to 65535 characters, not blank), optional `private_notes` (boolean, default `false`; visible only to roles allowed to see private notes). May send e-mail notifications to watchers and the assignee. After saving it re-reads the issue journals and returns `created`, `verified`, `journal` and `mismatches`.
 
 ## Environment variables
 
@@ -193,7 +194,7 @@ In Redmine go to **My account** (Polish UI: **Moje konto**) and click **API key*
 
 ## Read-only by default
 
-The server is read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log`). With write mode off there are no write endpoints and every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
+The server is read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`). With write mode off there are no write endpoints and every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
 
 ## Compatibility
 

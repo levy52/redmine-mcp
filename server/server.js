@@ -254,6 +254,35 @@ const WRITE_TOOLS = [
     }
    }
   }
+ },
+ {
+  "name": "redmine_issue_add_note",
+  "description": "Adds one comment (journal note) to an issue. WRITE tool: Redmine may send e-mail notifications to watchers and the assignee; private notes are visible only to roles allowed to see them. After saving it re-reads the issue journals and reports any mismatches with what was requested.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "issue_id",
+    "notes"
+   ],
+   "properties": {
+    "issue_id": {
+     "type": "string",
+     "pattern": "^\\d+$",
+     "description": "Issue number (digits only)."
+    },
+    "notes": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 65535,
+     "description": "Comment text, 1 to 65535 characters."
+    },
+    "private_notes": {
+     "type": "boolean",
+     "description": "Optional. Add the comment as a private note (visible only to roles allowed to see private notes). Default false."
+    }
+   }
+  }
  }
 ];
 
@@ -686,8 +715,161 @@ async function toolTimeLog(args) {
   };
 }
 
+function normalizeNotes(value) {
+  return String(value).replace(/\r\n/g, '\n');
+}
+
+function truncateForMessage(value) {
+  const text = String(value);
+  if (text.length <= 80) return text;
+  return text.slice(0, 77) + '...';
+}
+
+function issueJournals(payload) {
+  const issue = payload && payload.body && typeof payload.body === 'object' ? payload.body.issue : null;
+  if (!issue || typeof issue !== 'object' || !Array.isArray(issue.journals)) return [];
+  return issue.journals;
+}
+
+function hasNotes(journal) {
+  return journal && typeof journal === 'object' && typeof journal.notes === 'string' && journal.notes.length > 0;
+}
+
+function compareJournal(journal, requested) {
+  const mismatches = [];
+  const expectedNotes = normalizeNotes(requested.notes);
+  const gotNotes = journal && journal.notes !== undefined && journal.notes !== null ? normalizeNotes(journal.notes) : '';
+  if (gotNotes !== expectedNotes) {
+    mismatches.push(`notes: expected ${truncateForMessage(expectedNotes)}, got ${truncateForMessage(gotNotes)}`);
+  }
+  const gotPrivate = journal && journal.private_notes === true;
+  if (gotPrivate !== requested.private_notes) {
+    mismatches.push(`private_notes: expected ${requested.private_notes}, got ${gotPrivate}`);
+  }
+  return mismatches;
+}
+
+async function toolIssueAddNote(args) {
+  const rawIssueId = args.issue_id;
+  if (rawIssueId === undefined || rawIssueId === null || rawIssueId === '') {
+    throw badParams('Required Redmine ID/identifier value is missing');
+  }
+  if (typeof rawIssueId !== 'string') throw badParams('issue_id must contain only digits');
+  const issueId = rawIssueId;
+  if (!DIGITS.test(issueId)) throw badParams('issue_id must contain only digits');
+  const issueNumber = Number(issueId);
+  if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw badParams('issue_id must be a positive integer within the safe range');
+
+  const notes = args.notes;
+  if (typeof notes !== 'string' || notes.trim() === '') {
+    throw badParams('notes must be a non-empty string');
+  }
+  if (notes.length > 65535) throw badParams('notes must be at most 65535 characters');
+
+  let privateNotes = false;
+  if (args.private_notes !== undefined) {
+    if (typeof args.private_notes !== 'boolean') throw badParams('private_notes must be a boolean');
+    privateNotes = args.private_notes;
+  }
+
+  const requested = { notes, private_notes: privateNotes };
+  const issuePath = `/issues/${encodeURIComponent(issueId)}.json`;
+
+  let before;
+  try {
+    before = await getResource(issuePath, { include: 'journals' });
+  } catch (error) {
+    return {
+      created: false,
+      status: 0,
+      errors: 'issue read failed: ' + (error && error.message ? error.message : String(error)),
+    };
+  }
+  if (!before.ok) {
+    const errorBody = before.body && typeof before.body === 'object' ? before.body.errors : undefined;
+    return {
+      created: false,
+      status: before.status,
+      errors: errorBody !== undefined ? errorBody : before.body,
+    };
+  }
+
+  const existingJournals = issueJournals(before);
+  let lastJournalId = 0;
+  for (const journal of existingJournals) {
+    const id = journal && journal.id !== undefined && journal.id !== null ? Number(journal.id) : NaN;
+    if (Number.isFinite(id) && id > lastJournalId) lastJournalId = id;
+  }
+
+  const issueBody = { notes };
+  if (privateNotes) issueBody.private_notes = true;
+  let response;
+  try {
+    response = await writeResource('PUT', issuePath, { issue: issueBody });
+  } catch (error) {
+    return {
+      created: false,
+      status: 0,
+      errors: 'write failed: ' + (error && error.message ? error.message : String(error)),
+    };
+  }
+  if (!response.ok) {
+    const errorBody = response.body && typeof response.body === 'object' ? response.body.errors : undefined;
+    return {
+      created: false,
+      status: response.status,
+      errors: errorBody !== undefined ? errorBody : response.body,
+    };
+  }
+
+  let verify;
+  try {
+    verify = await getResource(issuePath, { include: 'journals' });
+  } catch (error) {
+    return {
+      created: true,
+      verified: false,
+      journal: null,
+      mismatches: ['verification read failed: ' + (error && error.message ? error.message : String(error))],
+    };
+  }
+  if (!verify.ok) {
+    return {
+      created: true,
+      verified: false,
+      journal: null,
+      mismatches: [`verification read failed: HTTP ${verify.status}`],
+    };
+  }
+
+  const newJournals = issueJournals(verify).filter((journal) => {
+    if (!hasNotes(journal)) return false;
+    const id = journal && journal.id !== undefined && journal.id !== null ? Number(journal.id) : NaN;
+    return Number.isFinite(id) && id > lastJournalId;
+  });
+
+  const mismatches = [];
+  let journal = null;
+  if (newJournals.length === 0) {
+    mismatches.push('no new journal with notes found');
+  } else if (newJournals.length > 1) {
+    mismatches.push(`expected exactly 1 new journal with notes, got ${newJournals.length}`);
+  } else {
+    journal = newJournals[0];
+    mismatches.push(...compareJournal(journal, requested));
+  }
+
+  return {
+    created: true,
+    verified: mismatches.length === 0,
+    journal,
+    mismatches,
+  };
+}
+
 const WRITE_HANDLERS = {
   redmine_time_log: toolTimeLog,
+  redmine_issue_add_note: toolIssueAddNote,
 };
 
 function okResponse(id, result) {
