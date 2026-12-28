@@ -6,8 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/levy52/redmine-mcp.git",
-    "directory": "openchamber-extension"
+    "url": "git+https://github.com/levy52/redmine-mcp.git"
   },
   "type": "module",
   "openchamber": {
@@ -17,10 +16,10 @@
     },
     "id": "redmine-issues",
     "name": "Redmine",
-    "icon": "assets/redmine.svg",
+    "icon": "openchamber-extension/assets/redmine.svg",
     "contributes": {
       "panel": {
-        "entry": "panel/index.html",
+        "entry": "openchamber-extension/panel/index.html",
         "mobile": true
       },
       "attach": "dialog",
@@ -28,7 +27,7 @@
         "prompt"
       ],
       "service": {
-        "entry": "service/main.js",
+        "entry": "openchamber-extension/service/main.js",
         "runtime": "host",
         "permissions": {}
       }

@@ -27,7 +27,9 @@ The base Redmine URL used for issue links is taken from a `redmine_search` resul
 
 ## Installation
 
-In OpenChamber: **Settings → Extensions → Add local folder** and select the `openchamber-extension` folder of this repository.
+In OpenChamber: **Settings → Extensions**, then paste the repository URL, `https://github.com/levy52/redmine-mcp`, and add it. The extension manifest is the `package.json` in the repository root; the panel files live in this folder.
+
+To install from a local clone instead, choose **Add local folder** and select the repository root (the folder with `package.json`), not this subfolder.
 
 Approve the requested `service` and `prompt` permissions. The **Redmine** panel appears in the right rail, and **Redmine** is also listed in the composer's `+` menu.
 
