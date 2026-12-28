@@ -1,0 +1,37 @@
+{
+  "name": "redmine-issues",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenChamber panel for reading Redmine issues through the Redmine MCP server: my issues, issue details with comments and attachments, insert into chat.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/levy52/redmine-mcp.git",
+    "directory": "openchamber-extension"
+  },
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.11.3"
+    },
+    "id": "redmine-issues",
+    "name": "Redmine",
+    "icon": "assets/redmine.svg",
+    "contributes": {
+      "panel": {
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "attach": "dialog",
+      "capabilities": [
+        "prompt"
+      ],
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "permissions": {}
+      }
+    }
+  }
+}
