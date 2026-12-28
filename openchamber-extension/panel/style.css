@@ -19,13 +19,14 @@
   box-sizing: border-box;
 }
 
-html,
-body {
+html {
   max-width: 100%;
   overflow-x: hidden;
 }
 
+/* No overflow on body: together with html it would make body a scroll container and break position: sticky. */
 body {
+  max-width: 100%;
   margin: 0;
   padding: 10px;
   font-family: var(--oc-font, inherit);
@@ -222,17 +223,17 @@ input {
   font-size: 12px;
 }
 
-.detail-head {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  margin-bottom: 8px;
-}
-
 .detail-actions {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin: -10px -10px 8px;
+  padding: 8px 10px;
+  background: var(--rm-bg);
+  border-bottom: 1px solid var(--rm-border);
 }
 
 .detail-title {
@@ -240,7 +241,7 @@ input {
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
-  margin: 0;
+  margin: 0 0 8px;
 }
 
 .section {

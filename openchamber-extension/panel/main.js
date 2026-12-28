@@ -548,7 +548,6 @@
     const issue = data.issue;
     detailView.replaceChildren();
 
-    const head = el("div", "detail-head");
     const actions = el("div", "detail-actions");
     actions.append(
       makeButton("Back", "button", () => {
@@ -567,9 +566,8 @@
         }),
       );
     }
-    head.append(actions);
-    head.append(el("h2", "detail-title", `#${issue.id} ${issue.subject || ""}`));
-    detailView.append(head);
+    detailView.append(actions);
+    detailView.append(el("h2", "detail-title", `#${issue.id} ${issue.subject || ""}`));
 
     const metaSection = el("section", "section");
     metaSection.append(el("h3", "section-title", "Details"));
