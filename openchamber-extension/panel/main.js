@@ -138,9 +138,8 @@
         if (readyContext) listener(readyContext);
         return () => readyListeners.delete(listener);
       },
-      async prompt(text) {
-        const result = await request("prompt", { text }, 30000);
-        return result;
+      async compose(text) {
+        await request("compose", { text, mode: "append" }, 30000);
       },
       async close() {
         try {
@@ -758,7 +757,7 @@
     }
     clearError();
     try {
-      await host.prompt(text);
+      await host.compose(text);
       if (state.surface === "dialog") {
         await host.close();
       } else {
