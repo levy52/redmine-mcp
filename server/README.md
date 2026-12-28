@@ -25,6 +25,10 @@ Payload shapes:
 
 Pagination: `limit` is the page size (default 100, allowed 1-1000; Redmine caps pages at 100 items) and `max_pages` is the number of pages to fetch (default 10, allowed 1-1000). Both can be given top-level or inside `query`; the top-level value wins. Remaining `query` keys are sent to Redmine as query-string parameters: arrays become repeated keys, other values are stringified. `limit` and `max_pages` are consumed and never forwarded.
 
+## Write mode
+
+By default the server is read-only. Setting `REDMINE_ALLOW_WRITE=1` enables write mode; any other value or no value keeps it off. With write mode off, only the read tools are exposed; write tools stay hidden and cannot be called. Write operations may make Redmine send e-mail notifications, so never enable write mode on a production Redmine without the owner's decision.
+
 ## Environment variables
 
 | Variable | Required | Default | Meaning |

@@ -212,6 +212,9 @@ const TOOLS = [
  }
 ];
 
+// Write tools are only exposed when config.allowWrite is true (REDMINE_ALLOW_WRITE=1).
+const WRITE_TOOLS = [];
+
 class RequestError extends Error {
   constructor(code, message) {
     super(message);
@@ -231,6 +234,7 @@ function loadConfig(env) {
     port: Number(env.REDMINE_MCP_PORT || DEFAULT_PORT),
     token: env.REDMINE_MCP_TOKEN || '',
     downloadDir: env.REDMINE_DOWNLOAD_DIR || DEFAULT_DOWNLOAD_DIR,
+    allowWrite: env.REDMINE_ALLOW_WRITE === '1',
   };
 }
 
@@ -246,7 +250,8 @@ function pickTransport(argv, env) {
   return env.REDMINE_MCP_TRANSPORT === 'stdio' ? 'stdio' : 'http';
 }
 
-// Every outbound request to Redmine goes through this single GET-only entry point.
+// Reads go through redmineGet. Writes go only through redmineWrite, which is
+// disabled unless REDMINE_ALLOW_WRITE=1.
 function redmineGet(target) {
   return fetch(target, {
     method: 'GET',
@@ -256,6 +261,36 @@ function redmineGet(target) {
       'User-Agent': `${SERVER_NAME}/${SERVER_VERSION}`,
     },
   });
+}
+
+async function redmineWrite(method, pathname, jsonBody) {
+  if (!config.allowWrite) throw new Error('Write mode is disabled');
+  if (method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
+    throw new Error('Unsupported write method');
+  }
+  const options = {
+    method,
+    headers: {
+      'X-Redmine-API-Key': config.apiKey,
+      Accept: 'application/json',
+      'User-Agent': `${SERVER_NAME}/${SERVER_VERSION}`,
+      'Content-Type': 'application/json',
+    },
+  };
+  if (jsonBody !== undefined) options.body = JSON.stringify(jsonBody);
+  const response = await fetch(buildUrl(pathname, {}), options);
+  const body = parseBodyText(await response.text());
+  return {
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    headers: keptHeaders(response.headers),
+    body,
+  };
+}
+
+async function writeResource(method, pathname, jsonBody) {
+  return redmineWrite(method, pathname, jsonBody);
 }
 
 function buildUrl(pathname, params) {
@@ -471,6 +506,9 @@ const TOOL_HANDLERS = {
   redmine_attachments: toolAttachment,
 };
 
+// Write handlers are only exposed when config.allowWrite is true (REDMINE_ALLOW_WRITE=1).
+const WRITE_HANDLERS = {};
+
 function okResponse(id, result) {
   return { jsonrpc: '2.0', id, result };
 }
@@ -502,11 +540,16 @@ async function dispatch(message) {
       });
     }
     if (method === 'ping') return okResponse(message.id, {});
-    if (method === 'tools/list') return okResponse(message.id, { tools: TOOLS });
+    if (method === 'tools/list') {
+      return okResponse(message.id, { tools: config.allowWrite ? [...TOOLS, ...WRITE_TOOLS] : TOOLS });
+    }
     if (method === 'tools/call') {
       const params = message.params && typeof message.params === 'object' && !Array.isArray(message.params) ? message.params : {};
       const name = params.name;
-      const handler = Object.prototype.hasOwnProperty.call(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : null;
+      let handler = Object.prototype.hasOwnProperty.call(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : null;
+      if (!handler && config.allowWrite && Object.prototype.hasOwnProperty.call(WRITE_HANDLERS, name)) {
+        handler = WRITE_HANDLERS[name];
+      }
       if (!handler) throw badParams(`Unknown tool: ${name}`);
       const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
       return okResponse(message.id, toolResultContent(await handler(args)));
