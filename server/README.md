@@ -29,6 +29,10 @@ Pagination: `limit` is the page size (default 100, allowed 1-1000; Redmine caps 
 
 By default the server is read-only. Setting `REDMINE_ALLOW_WRITE=1` enables write mode; any other value or no value keeps it off. With write mode off, only the read tools are exposed; write tools stay hidden and cannot be called. Write operations may make Redmine send e-mail notifications, so never enable write mode on a production Redmine without the owner's decision.
 
+Write tools (listed only when `REDMINE_ALLOW_WRITE=1`):
+
+- `redmine_time_log` - adds one time entry to an issue. Parameters: `issue_id` (digits), `hours` (> 0 and <= 24), `activity_id` (positive integer; list with `redmine_projects` `include=time_entry_activities`), optional `spent_on` (`YYYY-MM-DD`, default today decided by Redmine), optional `comments` (max 1024 characters). After saving it re-reads the entry and returns `created`, `verified`, `time_entry` and `mismatches`.
+
 ## Environment variables
 
 | Variable | Required | Default | Meaning |

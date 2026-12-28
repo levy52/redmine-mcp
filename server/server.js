@@ -213,7 +213,49 @@ const TOOLS = [
 ];
 
 // Write tools are only exposed when config.allowWrite is true (REDMINE_ALLOW_WRITE=1).
-const WRITE_TOOLS = [];
+const WRITE_TOOLS = [
+ {
+  "name": "redmine_time_log",
+  "description": "Logs time on an issue (adds one time entry). WRITE tool: Redmine may send e-mail notifications. After saving it re-reads the entry and reports any mismatches with what was requested.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "issue_id",
+    "hours",
+    "activity_id"
+   ],
+   "properties": {
+    "issue_id": {
+     "type": "string",
+     "pattern": "^\\d+$",
+     "description": "Issue number (digits only)."
+    },
+    "hours": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 24,
+     "description": "Hours spent, greater than 0 and at most 24."
+    },
+    "activity_id": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Time entry activity id; list them with redmine_projects get include=time_entry_activities."
+    },
+    "spent_on": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+     "description": "Optional date YYYY-MM-DD. Defaults to today (decided by Redmine)."
+    },
+    "comments": {
+     "type": "string",
+     "maxLength": 1024,
+     "description": "Optional comment, at most 1024 characters."
+    }
+   }
+  }
+ }
+];
 
 class RequestError extends Error {
   constructor(code, message) {
@@ -507,7 +549,124 @@ const TOOL_HANDLERS = {
 };
 
 // Write handlers are only exposed when config.allowWrite is true (REDMINE_ALLOW_WRITE=1).
-const WRITE_HANDLERS = {};
+function isValidDateString(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function compareTimeEntry(entry, requested) {
+  const mismatches = [];
+  const issue = entry && typeof entry === 'object' && entry.issue ? entry.issue : null;
+  const gotIssueId = issue && issue.id !== undefined && issue.id !== null ? String(issue.id) : 'missing';
+  if (gotIssueId !== String(requested.issue_id)) {
+    mismatches.push(`issue.id: expected ${requested.issue_id}, got ${gotIssueId}`);
+  }
+  const gotHours = entry && typeof entry === 'object' ? Number(entry.hours) : NaN;
+  if (!Number.isFinite(gotHours) || Math.abs(gotHours - requested.hours) >= 0.005) {
+    mismatches.push(`hours: expected ${requested.hours}, got ${entry && entry.hours !== undefined ? entry.hours : 'missing'}`);
+  }
+  const activity = entry && typeof entry === 'object' && entry.activity ? entry.activity : null;
+  const gotActivityId = activity && activity.id !== undefined && activity.id !== null ? String(activity.id) : 'missing';
+  if (gotActivityId !== String(requested.activity_id)) {
+    mismatches.push(`activity.id: expected ${requested.activity_id}, got ${gotActivityId}`);
+  }
+  if (requested.spent_on !== undefined) {
+    const gotSpentOn = entry && entry.spent_on !== undefined && entry.spent_on !== null ? String(entry.spent_on) : 'missing';
+    if (gotSpentOn !== requested.spent_on) {
+      mismatches.push(`spent_on: expected ${requested.spent_on}, got ${gotSpentOn}`);
+    }
+  }
+  if (requested.comments !== undefined) {
+    const gotComments = entry && entry.comments !== undefined && entry.comments !== null ? String(entry.comments) : '';
+    if (gotComments !== requested.comments) {
+      mismatches.push(`comments: expected ${requested.comments}, got ${gotComments}`);
+    }
+  }
+  return mismatches;
+}
+
+async function toolTimeLog(args) {
+  const rawIssueId = args.issue_id;
+  if (rawIssueId === undefined || rawIssueId === null || rawIssueId === '') {
+    throw badParams('Required Redmine ID/identifier value is missing');
+  }
+  const issueId = String(rawIssueId);
+  if (!DIGITS.test(issueId)) throw badParams('issue_id must contain only digits');
+
+  const hours = args.hours;
+  if (hours === undefined || hours === null || hours === '') throw badParams('hours is required');
+  const hoursNumber = typeof hours === 'number' ? hours : Number(hours);
+  if (!Number.isFinite(hoursNumber)) throw badParams('hours must be a number');
+  if (hoursNumber <= 0) throw badParams('hours must be greater than 0');
+  if (hoursNumber > 24) throw badParams('hours must be at most 24');
+
+  if (args.activity_id === undefined || args.activity_id === null || args.activity_id === '') {
+    throw badParams('activity_id is required');
+  }
+  const activityId = Number(args.activity_id);
+  if (typeof args.activity_id === 'boolean' || !Number.isInteger(activityId) || activityId < 1) {
+    throw badParams('activity_id must be a positive integer');
+  }
+
+  let spentOn;
+  if (args.spent_on !== undefined && args.spent_on !== null && args.spent_on !== '') {
+    spentOn = String(args.spent_on);
+    if (!isValidDateString(spentOn)) throw badParams('spent_on must be a valid date in YYYY-MM-DD format');
+  }
+
+  let comments;
+  if (args.comments !== undefined && args.comments !== null) {
+    comments = String(args.comments);
+    if (comments.length > 1024) throw badParams('comments must be at most 1024 characters');
+  }
+
+  const requested = {
+    issue_id: issueId,
+    hours: hoursNumber,
+    activity_id: activityId,
+    spent_on: spentOn,
+    comments,
+  };
+  const body = { issue_id: Number(issueId), hours: hoursNumber, activity_id: activityId };
+  if (spentOn !== undefined) body.spent_on = spentOn;
+  if (comments !== undefined) body.comments = comments;
+
+  const response = await writeResource('POST', '/time_entries.json', { time_entry: body });
+  if (!response.ok) {
+    const errorBody = response.body && typeof response.body === 'object' ? response.body.errors : undefined;
+    return {
+      created: false,
+      status: response.status,
+      errors: errorBody !== undefined ? errorBody : response.body,
+    };
+  }
+
+  const posted = response.body && typeof response.body === 'object' ? response.body.time_entry : null;
+  const createdId = posted && posted.id !== undefined && posted.id !== null ? String(posted.id) : null;
+  const verify = await getResource(`/time_entries/${encodeURIComponent(createdId || '')}.json`);
+  if (!verify.ok) {
+    return {
+      created: true,
+      verified: false,
+      time_entry: posted,
+      mismatches: [`verification read failed: HTTP ${verify.status}`],
+    };
+  }
+  const entry = verify.body && typeof verify.body === 'object' ? verify.body.time_entry : null;
+  const mismatches = compareTimeEntry(entry, requested);
+  return {
+    created: true,
+    verified: mismatches.length === 0,
+    time_entry: entry !== null && entry !== undefined ? entry : posted,
+    mismatches,
+  };
+}
+
+const WRITE_HANDLERS = {
+  redmine_time_log: toolTimeLog,
+};
 
 function okResponse(id, result) {
   return { jsonrpc: '2.0', id, result };
