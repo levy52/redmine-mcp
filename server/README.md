@@ -1,12 +1,12 @@
 # redmine-mcp
 
-Read-only Model Context Protocol (MCP) server for Redmine.
+Model Context Protocol (MCP) server for Redmine. Read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log`).
 
-Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HTTP (default) or stdio, calls the public Redmine REST API with `X-Redmine-API-Key`, and never sends anything but GET to Redmine.
+Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HTTP (default) or stdio and calls the public Redmine REST API with `X-Redmine-API-Key`. By default it never sends anything but GET to Redmine; write mode is described below.
 
 ## Tools
 
-Six tools, all read-only:
+Six read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log`, see Write mode):
 
 | Tool | What it does |
 | --- | --- |
@@ -191,9 +191,9 @@ ReadWritePaths=/path/to/attachments
 
 In Redmine go to **My account** (Polish UI: **Moje konto**) and click **API key** / **Klucz dostępu API**; if it is not shown, press **Show** / **Pokaż**. Use it as `REDMINE_API_KEY`.
 
-## Read-only
+## Read-only by default
 
-The server has no write endpoints at all; every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
+The server is read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log`). With write mode off there are no write endpoints and every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
 
 ## Compatibility
 

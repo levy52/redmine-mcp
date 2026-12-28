@@ -594,11 +594,13 @@ async function toolTimeLog(args) {
   }
   const issueId = String(rawIssueId);
   if (!DIGITS.test(issueId)) throw badParams('issue_id must contain only digits');
+  const issueNumber = Number(issueId);
+  if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw badParams('issue_id must be a positive integer within the safe range');
 
   const hours = args.hours;
-  if (hours === undefined || hours === null || hours === '') throw badParams('hours is required');
-  const hoursNumber = typeof hours === 'number' ? hours : Number(hours);
-  if (!Number.isFinite(hoursNumber)) throw badParams('hours must be a number');
+  if (hours === undefined) throw badParams('hours is required');
+  if (typeof hours !== 'number' || !Number.isFinite(hours)) throw badParams('hours must be a number');
+  const hoursNumber = hours;
   if (hoursNumber <= 0) throw badParams('hours must be greater than 0');
   if (hoursNumber > 24) throw badParams('hours must be at most 24');
 
@@ -611,9 +613,11 @@ async function toolTimeLog(args) {
   }
 
   let spentOn;
-  if (args.spent_on !== undefined && args.spent_on !== null && args.spent_on !== '') {
-    spentOn = String(args.spent_on);
-    if (!isValidDateString(spentOn)) throw badParams('spent_on must be a valid date in YYYY-MM-DD format');
+  if (args.spent_on !== undefined) {
+    if (typeof args.spent_on !== 'string' || !isValidDateString(args.spent_on)) {
+      throw badParams('spent_on must be a valid date in YYYY-MM-DD format');
+    }
+    spentOn = args.spent_on;
   }
 
   let comments;
@@ -623,13 +627,13 @@ async function toolTimeLog(args) {
   }
 
   const requested = {
-    issue_id: issueId,
+    issue_id: String(issueNumber),
     hours: hoursNumber,
     activity_id: activityId,
     spent_on: spentOn,
     comments,
   };
-  const body = { issue_id: Number(issueId), hours: hoursNumber, activity_id: activityId };
+  const body = { issue_id: issueNumber, hours: hoursNumber, activity_id: activityId };
   if (spentOn !== undefined) body.spent_on = spentOn;
   if (comments !== undefined) body.comments = comments;
 
@@ -645,7 +649,25 @@ async function toolTimeLog(args) {
 
   const posted = response.body && typeof response.body === 'object' ? response.body.time_entry : null;
   const createdId = posted && posted.id !== undefined && posted.id !== null ? String(posted.id) : null;
-  const verify = await getResource(`/time_entries/${encodeURIComponent(createdId || '')}.json`);
+  if (createdId === null) {
+    return {
+      created: true,
+      verified: false,
+      time_entry: posted,
+      mismatches: ['verification skipped: no id in response'],
+    };
+  }
+  let verify;
+  try {
+    verify = await getResource(`/time_entries/${encodeURIComponent(createdId)}.json`);
+  } catch (error) {
+    return {
+      created: true,
+      verified: false,
+      time_entry: posted,
+      mismatches: ['verification read failed: ' + error.message],
+    };
+  }
   if (!verify.ok) {
     return {
       created: true,
