@@ -209,6 +209,48 @@ const TOOLS = [
     }
    }
   }
+ },
+ {
+  "name": "redmine_time_entries",
+  "description": "Read-only list of time entries with optional filters. Returns total_count, fetched, complete, total_hours, by_issue and a slice of time_entries sorted by spent_on ascending. Sums cover all fetched entries, up to 1000.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [],
+   "properties": {
+    "user_id": {
+     "type": "string",
+     "description": "Optional: user id (digits) or \"me\"."
+    },
+    "issue_id": {
+     "type": "string",
+     "description": "Optional: issue number (digits only)."
+    },
+    "project_id": {
+     "type": "string",
+     "description": "Optional: project id (digits) or project identifier (letters, digits, -, _)."
+    },
+    "from": {
+     "type": "string",
+     "description": "Optional: start date YYYY-MM-DD (inclusive)."
+    },
+    "to": {
+     "type": "string",
+     "description": "Optional: end date YYYY-MM-DD (inclusive)."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "description": "Number of time_entries in the returned slice. Default 25."
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Offset into the sorted time_entries. Default 0."
+    }
+   }
+  }
  }
 ];
 
@@ -568,6 +610,235 @@ async function toolAttachment(args) {
   return payload;
 }
 
+function pickIdName(value) {
+  if (!value || typeof value !== 'object') return null;
+  return {
+    id: value.id !== undefined ? value.id : null,
+    name: value.name !== undefined ? value.name : null,
+  };
+}
+
+function roundHours(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function optionalStringArg(args, name) {
+  const value = args[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw badParams(`${name} must be a string`);
+  return value;
+}
+
+function timeEntriesFilters(args) {
+  const filters = {};
+  const userId = optionalStringArg(args, 'user_id');
+  if (userId !== undefined) {
+    if (userId !== 'me' && !DIGITS.test(userId)) throw badParams('user_id must be digits or "me"');
+    filters.user_id = userId;
+  }
+  const issueId = optionalStringArg(args, 'issue_id');
+  if (issueId !== undefined) {
+    if (!DIGITS.test(issueId)) throw badParams('issue_id must contain only digits');
+    const issueNumber = Number(issueId);
+    if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw badParams('issue_id must be a positive integer within the safe range');
+    filters.issue_id = issueId;
+  }
+  const projectId = optionalStringArg(args, 'project_id');
+  if (projectId !== undefined) {
+    const validDigits = DIGITS.test(projectId);
+    const validIdentifier = /^[A-Za-z0-9_-]+$/.test(projectId);
+    if (!validDigits && !validIdentifier) throw badParams('project_id must be digits or a project identifier (letters, digits, -, _)');
+    filters.project_id = projectId;
+  }
+  const from = optionalStringArg(args, 'from');
+  if (from !== undefined) {
+    if (!isValidDateString(from)) throw badParams('from must be a valid date in YYYY-MM-DD format');
+    filters.from = from;
+  }
+  const to = optionalStringArg(args, 'to');
+  if (to !== undefined) {
+    if (!isValidDateString(to)) throw badParams('to must be a valid date in YYYY-MM-DD format');
+    filters.to = to;
+  }
+  if (from !== undefined && to !== undefined && from > to) throw badParams('from must not be later than to');
+  return filters;
+}
+
+function timeEntriesSliceOption(args, name, fallback, minimum, maximum) {
+  const value = args[name];
+  if (value === undefined || value === null) return fallback;
+  const tooHigh = maximum !== null && value > maximum;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum || tooHigh) {
+    const range = maximum === null ? `an integer >= ${minimum}` : `an integer between ${minimum} and ${maximum}`;
+    throw badParams(`${name} must be ${range}`);
+  }
+  return value;
+}
+
+async function fetchIssueSubjects(issueIds) {
+  const subjects = new Map();
+  for (let index = 0; index < issueIds.length; index += 100) {
+    const chunk = issueIds.slice(index, index + 100);
+    try {
+      const response = await redmineGet(buildUrl('/issues.json', {
+        issue_id: chunk.join(','),
+        status_id: '*',
+        limit: 100,
+      }));
+      if (!response.ok) continue;
+      const body = parseBodyText(await response.text());
+      const issues = body && Array.isArray(body.issues) ? body.issues : [];
+      for (const issue of issues) {
+        if (!issue || issue.id === undefined || issue.id === null) continue;
+        subjects.set(String(issue.id), issue.subject !== undefined && issue.subject !== null ? String(issue.subject) : null);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return subjects;
+}
+
+function entryIssueId(entry) {
+  const issue = entry && entry.issue && typeof entry.issue === 'object' ? entry.issue : null;
+  return issue && issue.id !== undefined && issue.id !== null ? issue.id : null;
+}
+
+function compareTimeEntries(a, b) {
+  const dateA = a && a.spent_on !== undefined && a.spent_on !== null ? String(a.spent_on) : '';
+  const dateB = b && b.spent_on !== undefined && b.spent_on !== null ? String(b.spent_on) : '';
+  if (dateA < dateB) return -1;
+  if (dateA > dateB) return 1;
+  const idA = Number(a && a.id);
+  const idB = Number(b && b.id);
+  if (Number.isFinite(idA) && Number.isFinite(idB) && idA !== idB) return idA - idB;
+  const rawA = String(a && a.id);
+  const rawB = String(b && b.id);
+  if (rawA < rawB) return -1;
+  if (rawA > rawB) return 1;
+  return 0;
+}
+
+function mapTimeEntry(entry, subjects) {
+  const issueId = entryIssueId(entry);
+  let issue = null;
+  if (issueId !== null) {
+    const subject = subjects.has(String(issueId)) ? subjects.get(String(issueId)) : null;
+    issue = { id: issueId, subject };
+  }
+  return {
+    id: entry && entry.id !== undefined ? entry.id : null,
+    spent_on: entry && entry.spent_on !== undefined ? entry.spent_on : null,
+    hours: entry && entry.hours !== undefined ? entry.hours : null,
+    user: pickIdName(entry && entry.user),
+    issue,
+    project: pickIdName(entry && entry.project),
+    activity: pickIdName(entry && entry.activity),
+    comments: entry && entry.comments !== undefined ? entry.comments : null,
+  };
+}
+
+async function toolTimeEntries(args) {
+  const filters = timeEntriesFilters(args);
+  const limit = timeEntriesSliceOption(args, 'limit', 25, 1, 100);
+  const sliceOffset = timeEntriesSliceOption(args, 'offset', 0, 0, null);
+
+  const MAX_ENTRIES = 1000;
+  const MAX_PAGES = 10;
+  const PAGE_LIMIT = 100;
+  const entries = [];
+  let pageOffset = 0;
+  let pages = 0;
+  let totalCount = null;
+  let partialError = false;
+
+  while (pages < MAX_PAGES && entries.length < MAX_ENTRIES) {
+    const response = await redmineGet(buildUrl('/time_entries.json', { ...filters, limit: PAGE_LIMIT, offset: pageOffset }));
+    if (!response.ok) {
+      if (pages === 0) {
+        return {
+          ok: false,
+          status: response.status,
+          statusText: response.statusText,
+          headers: keptHeaders(response.headers),
+          body: parseBodyText(await response.text()),
+        };
+      }
+      partialError = true;
+      break;
+    }
+    const body = parseBodyText(await response.text());
+    pages += 1;
+    if (body && typeof body.total_count === 'number') totalCount = body.total_count;
+    const pageEntries = body && Array.isArray(body.time_entries) ? body.time_entries : [];
+    if (pageEntries.length === 0) break;
+    for (const entry of pageEntries) {
+      if (entries.length >= MAX_ENTRIES) break;
+      entries.push(entry);
+    }
+    pageOffset += pageEntries.length;
+    if (pageEntries.length < PAGE_LIMIT) break;
+    if (totalCount !== null && entries.length >= totalCount) break;
+  }
+
+  const fetched = entries.length;
+  const totalCountOut = totalCount !== null ? totalCount : fetched;
+  const complete = !partialError && (totalCount === null ? fetched < MAX_ENTRIES : totalCount <= fetched);
+
+  const issueIds = [];
+  const seenIssueIds = new Set();
+  let totalSum = 0;
+  const issueTotals = new Map();
+  for (const entry of entries) {
+    const hoursValue = Number(entry && entry.hours);
+    const hours = Number.isFinite(hoursValue) ? hoursValue : 0;
+    totalSum += hours;
+    const issueId = entryIssueId(entry);
+    if (issueId !== null) {
+      const key = String(issueId);
+      if (!seenIssueIds.has(key)) {
+        seenIssueIds.add(key);
+        issueIds.push(issueId);
+      }
+    }
+    const groupKey = issueId === null ? 'null' : String(issueId);
+    const existing = issueTotals.get(groupKey);
+    if (existing) {
+      existing.hours += hours;
+    } else {
+      issueTotals.set(groupKey, { issue_id: issueId, hours });
+    }
+  }
+
+  const subjects = issueIds.length > 0 ? await fetchIssueSubjects(issueIds) : new Map();
+  const byIssue = [...issueTotals.values()]
+    .sort((a, b) => {
+      if (b.hours !== a.hours) return b.hours - a.hours;
+      if (a.issue_id === null) return 1;
+      if (b.issue_id === null) return -1;
+      return String(a.issue_id).localeCompare(String(b.issue_id));
+    })
+    .map((group) => ({
+      issue_id: group.issue_id,
+      subject: group.issue_id === null ? null : (subjects.has(String(group.issue_id)) ? subjects.get(String(group.issue_id)) : null),
+      hours: roundHours(group.hours),
+    }));
+
+  const sorted = entries.slice().sort(compareTimeEntries);
+  const slice = sorted.slice(sliceOffset, sliceOffset + limit).map((entry) => mapTimeEntry(entry, subjects));
+
+  return {
+    total_count: totalCountOut,
+    fetched,
+    complete,
+    total_hours: roundHours(totalSum),
+    by_issue: byIssue,
+    offset: sliceOffset,
+    limit,
+    time_entries: slice,
+  };
+}
+
 const TOOL_HANDLERS = {
   redmine_current_user: toolCurrentUser,
   redmine_search: toolSearch,
@@ -575,6 +846,7 @@ const TOOL_HANDLERS = {
   redmine_projects: (args) => toolResourceAction('redmine_projects', args),
   redmine_issue_statuses: toolIssueStatuses,
   redmine_attachments: toolAttachment,
+  redmine_time_entries: toolTimeEntries,
 };
 
 // Write handlers are only exposed when config.allowWrite is true (REDMINE_ALLOW_WRITE=1).

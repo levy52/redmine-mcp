@@ -6,7 +6,7 @@ Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HT
 
 ## Tools
 
-Six read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`, see Write mode):
+Seven read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`, see Write mode):
 
 | Tool | What it does |
 | --- | --- |
@@ -16,6 +16,7 @@ Six read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also expo
 | `redmine_projects` | `action=list`: projects list. `action=get`: one project by `project_id` (id or identifier), optional `include` (`trackers`, `issue_categories`, `enabled_modules`, `time_entry_activities`). |
 | `redmine_issue_statuses` | All issue statuses (`id`, `name`, `is_closed`); use the ids as `status_id` in `redmine_issues`. |
 | `redmine_attachments` | Downloads an attachment to the local attachments directory and returns its metadata plus `saved_to`. `attachment_id` (digits only), `download` (default `true`; `false` returns metadata only). Files over 50 MB are skipped, and a `content_url` pointing outside the Redmine host is never fetched. |
+| `redmine_time_entries` | Read-only list of time entries. Optional filters: `user_id` (digits or `me`), `issue_id` (digits), `project_id` (id or identifier), `from` and `to` (`YYYY-MM-DD`, inclusive; `from` must not be after `to`). `limit` (1-100, default 25) and `offset` (>= 0, default 0) select a slice. Returns `total_count`, `fetched`, `complete`, `total_hours`, `by_issue` (`issue_id`, `subject`, `hours` summed per issue, sorted by hours descending) and `time_entries` sorted by `spent_on` ascending (then `id`) with `id`, `spent_on`, `hours`, `user`, `issue` (with fetched `subject`, or `null`), `project`, `activity`, `comments`. All entries are fetched up to 1000 (10 pages of 100) for the sums; `complete` is `false` when Redmine reports more entries than fetched. |
 
 Payload shapes:
 
