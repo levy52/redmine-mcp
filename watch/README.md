@@ -34,3 +34,21 @@ node /home/levy52/src/redmine-mcp-dev/watch/redmine-notes-watch.js \
 ```
 
 Uwaga: skrypt wysyła wyłącznie zapytania GET i służy tylko do odczytu — nie tworzy, nie edytuje i nie usuwa niczego w Redmine.
+
+## Rejestr pilnowań (rozszerzenie OpenChamber)
+
+Pilnowania trwają przez restart laptopa i OpenChambera, bo należą do rozszerzenia `redmine-issues` (usługa `openchamber-extension/service/main.js`). Rejestr to katalog `~/.local/state/redmine-watch/watches` (nadpisywalny zmienną `REDMINE_WATCH_DIR`), jeden plik JSON na pilnowanie: `<issueId>-<sessionId>.json`, stan skryptu obok w `<issueId>-<sessionId>.state.json`, stan usługi w `<issueId>-<sessionId>.service.json`. Zamknięte pilnowania trafiają do `done/`.
+
+Dodanie pilnowania (agent zapina się na swoją sesję):
+
+```sh
+node /home/levy52/src/redmine-mcp-dev/watch/redmine-watch-add.js \
+  --issue 67286 --session "$OPENCODE_SESSION_ID" \
+  --from-journal 643659 --env-file /home/levy52/.config/redmine-mcp/env
+```
+
+Opcje pomocnika: `--flag --no-private` (powtarzalne; domyślnie `--skip-own --assigned-to-me`), `--list`, `--remove --issue N --session ses_...`. Błędne argumenty kończą się kodem 2. Duplikat tego samego issue i sesji nadpisuje plik bez błędu. Pomocnik nie wypisuje kluczy.
+
+Usługa rozszerzenia sprawdza rejestr przy starcie i co 5 minut (`REDMINE_WATCH_INTERVAL_MS` do testów), uruchamia `watch/redmine-notes-watch.js` (timeout 60 s) i wysyła wynik przez `sessions.send` do sesji z pliku pilnowania. Gdy wysłanie się nie uda, stan skryptu jest przywracany, żeby zgłoszenie wróciło w kolejnym cyklu. Po 3 kolejnych błędach (kod 2 lub błąd uruchomienia) usługa raz wysyła prompt o błędzie.
+
+Wszystko jest tylko do odczytu: jedyne żądania do Redmine to GET. Po aktualizacji rozszerzenia (nowe `sessionControl` i `keepRunning`) użytkownik musi zatwierdzić nowe uprawnienia w OpenChamber: **Settings → Extensions → Update**.

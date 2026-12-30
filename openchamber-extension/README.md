@@ -48,3 +48,20 @@ All routes require the host bearer token and only answer `GET`:
 - `/issues?mine=1|0` — open issues, optionally assigned to `me`
 - `/issue?id=<number>` — issue details with journals, attachments, relations, and children, plus its Redmine URL
 - `/attachment?id=<id>` — downloads the attachment through MCP and returns metadata, `saved_to`, and an image data URL or text preview when applicable
+- `/watches` — active Redmine issue watches registered for this extension (`issueId`, `sessionId`, `fromJournal`, `flags`, `createdAt`, `lastCycle`, `consecutiveErrors`, `errorNotified`); never returns env file contents or API keys
+
+## Watching an issue for replies
+
+The extension service can wake an agent session when a watched Redmine issue gets a reply or is closed. Watches live as JSON files in `~/.local/state/redmine-watch/watches` (override with `REDMINE_WATCH_DIR`), so they survive a laptop or OpenChamber restart.
+
+Register a watch from an agent session:
+
+```sh
+node /home/levy52/src/redmine-mcp-dev/watch/redmine-watch-add.js \
+  --issue 67286 --session "$OPENCODE_SESSION_ID" \
+  --from-journal 643659 --env-file /home/levy52/.config/redmine-mcp/env
+```
+
+The service checks the registry on startup and every 5 minutes (`REDMINE_WATCH_INTERVAL_MS` overrides the interval for tests). New output is sent to the session with `sessions.send`; a closed issue moves the watch to `done/`. Everything is read-only: the watcher only sends GET requests to Redmine.
+
+Updating the extension to a version with `sessionControl` and `keepRunning` asks the user to approve the new permissions in OpenChamber (**Settings → Extensions → Update**). Do not register watches before the user approves them.
