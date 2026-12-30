@@ -1,16 +1,36 @@
 # redmine-notes-watch
 
-`redmine-notes-watch.js` to sprawdzacz nowych notatek Redmine dla harmonogramu OpenChamber. Jest samodzielny (Node 18+, bez zależności), uruchamia się bez modelu i tylko czyta dane (wyłącznie GET do Redmine). Pierwsze uruchomienie zapisuje punkt wyjścia (baseline) i nic nie zgłasza; kolejne zgłaszają tylko nowe notatki z dzienników zadań.
+`redmine-notes-watch.js` to sprawdzacz nowych notatek i zdarzeń Redmine dla harmonogramu OpenChamber. Jest samodzielny (Node 18+, bez zależności), uruchamia się bez modelu i tylko czyta dane (wyłącznie GET do Redmine). Pierwsze uruchomienie zapisuje punkt wyjścia (baseline) i nic nie zgłasza; kolejne zgłaszają tylko nowe notatki z dzienników zadań oraz (z `--assigned-to-me`) przepisanie zadania na właściciela klucza.
 
-Parametry: `--issues 17,18` (wymagane), `--state /ścieżka/stan.json` (wymagane), `--skip-own` (pomiń notatki właściciela klucza), `--no-private` (pomiń notatki prywatne), `--max-chars N` (domyślnie 1500, obcina treść notatki). Konfiguracja: `REDMINE_URL` (domyślnie `http://127.0.0.1:3001`) oraz `REDMINE_API_KEY` albo plik `REDMINE_API_KEY_FILE` (domyślnie `/home/levy52/.config/redmine-mcp-test/api-key`). Klucz nigdy nie jest wypisywany.
+Parametry:
 
-Kody wyjścia: `0` = wypisano nowe notatki (na stdout), `1` = nic nowego (stdout pusty), `2` = błąd argumentów albo sieci/HTTP (komunikat na stderr; stan bez zmian).
+- `--issues 17,18` (wymagane) — lista numerów zadań.
+- `--state /ścieżka/stan.json` (wymagane) — plik stanu.
+- `--skip-own` — pomiń notatki i zdarzenia właściciela klucza.
+- `--no-private` — pomiń notatki prywatne.
+- `--max-chars N` — domyślnie 1500, obcina treść notatki.
+- `--assigned-to-me` — oprócz notatek zgłaszaj także journal ze zmianą przypisania (`assigned_to_id`) na właściciela klucza, nawet bez notatki; autora filtruje `--skip-own`.
+- `--from-journal N` — dla zadań bez wpisu w stanie ustaw baseline `lastJournalId = N` zamiast bieżącego maksimum i od razu zgłoś journale o `id > N`; używane, gdy harmonogram rusza po pojawieniu się odpowiedzi.
+- `--env-file ŚCIEŻKA` — wczytaj `REDMINE_URL=` i `REDMINE_API_KEY=` z pliku (opcjonalnie `export `, wartości w cudzysłowie), tylko gdy odpowiednie zmienne środowiskowe nie są ustawione. Klucz nigdy nie jest wypisywany.
 
-Przykład użycia jako `check` w harmonogramie OpenChamber (`schedule.create`):
+Wykrywanie zamknięcia: jeśli zadanie ma status z `is_closed`, skrypt raz wypisuje linię o zamknięciu i zapisuje `closedReported: true`; kolejne uruchomienia przestają to zadanie odpytwać.
+
+Konfiguracja: `REDMINE_URL` (domyślnie `http://127.0.0.1:3001`) oraz `REDMINE_API_KEY` albo plik `REDMINE_API_KEY_FILE` (domyślnie `/home/levy52/.config/redmine-mcp-test/api-key`).
+
+Kody wyjścia: `0` = wypisano nowe zdarzenia (na stdout), `1` = nic nowego (stdout pusty), `2` = błąd argumentów, pliku albo sieci/HTTP (komunikat na stderr; stan bez zmian).
+
+Przykład użycia jako `check` w harmonogramie OpenChamber (`schedule.create`) — kontener testowy:
 
 ```
 node /home/levy52/src/redmine-mcp-dev/watch/redmine-notes-watch.js \
   --issues 17,18 --state /tmp/opencode/redmine-watch-state.json
+```
+
+Przykład `check` dla produkcji:
+
+```
+node /home/levy52/src/redmine-mcp-dev/watch/redmine-notes-watch.js \
+  --env-file /home/levy52/.config/redmine-mcp/env --issues 67286 --skip-own --assigned-to-me --state /home/levy52/.local/state/redmine-watch/prod-67286.json
 ```
 
 Uwaga: skrypt wysyła wyłącznie zapytania GET i służy tylko do odczytu — nie tworzy, nie edytuje i nie usuwa niczego w Redmine.
