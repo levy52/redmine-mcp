@@ -149,13 +149,47 @@ function loadApiKey() {
   }
 }
 
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+function quarantineState(statePath) {
+  const now = new Date();
+  const day = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const base = `${statePath}.uszkodzony-${day}`;
+  let target = base;
+  if (fs.existsSync(target)) {
+    const stamp = `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+    target = `${base}-${stamp}`;
+    let n = 1;
+    while (fs.existsSync(target)) {
+      target = `${base}-${stamp}-${n}`;
+      n += 1;
+    }
+  }
+  try {
+    fs.renameSync(statePath, target);
+  } catch {
+    fail(`cannot move invalid state file aside: ${statePath}`);
+  }
+  process.stderr.write(`warning: invalid state file (not valid JSON), moved to ${target}\n`);
+  return target;
+}
+
 function loadState(statePath) {
   if (!fs.existsSync(statePath)) return { issues: {} };
+  let raw;
+  try {
+    raw = fs.readFileSync(statePath, 'utf8');
+  } catch {
+    fail(`cannot read state file: ${statePath}`);
+  }
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-  } catch (err) {
-    fail(`invalid state file: ${statePath}`);
+    parsed = JSON.parse(raw);
+  } catch {
+    quarantineState(statePath);
+    return { issues: {} };
   }
   if (!parsed || typeof parsed !== 'object' || !parsed.issues || typeof parsed.issues !== 'object') {
     return { issues: {} };
@@ -163,12 +197,31 @@ function loadState(statePath) {
   return parsed;
 }
 
+function fsyncDir(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch (err) {
+    if (!err || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP'].includes(err.code)) throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function saveStateAtomic(statePath, state) {
   const dir = path.dirname(statePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${statePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n');
+  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, JSON.stringify(state, null, 2) + '\n');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpPath, statePath);
+  fsyncDir(dir);
 }
 
 function maxJournalId(issue) {

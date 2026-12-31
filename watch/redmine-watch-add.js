@@ -133,9 +133,25 @@ function watchBaseName(issue, session) {
 function writeFileAtomic(file, content) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, content);
+  const tmpPath = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, content);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpPath, file);
+  try {
+    const dirFd = fs.openSync(dir, 'r');
+    try {
+      fs.fsyncSync(dirFd);
+    } finally {
+      fs.closeSync(dirFd);
+    }
+  } catch (err) {
+    if (!err || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP'].includes(err.code)) throw err;
+  }
 }
 
 function listWatches(dir) {

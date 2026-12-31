@@ -62,6 +62,6 @@ node /home/levy52/src/redmine-mcp-dev/watch/redmine-watch-add.js \
   --from-journal 643659 --env-file /home/levy52/.config/redmine-mcp/env
 ```
 
-The service checks the registry on startup and every 5 minutes (`REDMINE_WATCH_INTERVAL_MS` overrides the interval for tests). New output is sent to the session with `sessions.send`; a closed issue moves the watch to `done/`. Everything is read-only: the watcher only sends GET requests to Redmine.
+The service checks the registry on startup and every 5 minutes (`REDMINE_WATCH_INTERVAL_MS` overrides the interval for tests). New output is sent to the session with `sessions.send`; a closed issue moves the watch to `done/`. A state file that does not parse as JSON is moved aside to `<state>.uszkodzony-<YYYY-MM-DD>` (with a suffix if one already exists) and treated as missing, so the watch heals itself and reports pending events. Everything is read-only: the watcher only sends GET requests to Redmine.
 
 Updating the extension to a version with `sessionControl` and `keepRunning` asks the user to approve the new permissions in OpenChamber (**Settings → Extensions → Update**). Do not register watches before the user approves them.

@@ -17,7 +17,7 @@ Wykrywanie zamknięcia: jeśli zadanie ma status z `is_closed`, skrypt raz wypis
 
 Konfiguracja: `REDMINE_URL` (domyślnie `http://127.0.0.1:3001`) oraz `REDMINE_API_KEY` albo plik `REDMINE_API_KEY_FILE` (domyślnie `/home/levy52/.config/redmine-mcp-test/api-key`).
 
-Kody wyjścia: `0` = wypisano nowe zdarzenia (na stdout), `1` = nic nowego (stdout pusty), `2` = błąd argumentów, pliku albo sieci/HTTP (komunikat na stderr; stan bez zmian).
+Kody wyjścia: `0` = wypisano nowe zdarzenia (na stdout), `1` = nic nowego (stdout pusty), `2` = błąd argumentów, pliku env/klucza, zapisu stanu albo sieci/HTTP (komunikat na stderr; stan bez zmian).
 
 Przykład użycia jako `check` w harmonogramie OpenChamber (`schedule.create`) — kontener testowy:
 
@@ -49,6 +49,6 @@ node /home/levy52/src/redmine-mcp-dev/watch/redmine-watch-add.js \
 
 Opcje pomocnika: `--flag --no-private` (powtarzalne; domyślnie `--skip-own --assigned-to-me`), `--list`, `--remove --issue N --session ses_...`. Błędne argumenty kończą się kodem 2. Duplikat tego samego issue i sesji nadpisuje plik bez błędu. Pomocnik nie wypisuje kluczy.
 
-Usługa rozszerzenia sprawdza rejestr przy starcie i co 5 minut (`REDMINE_WATCH_INTERVAL_MS` do testów), uruchamia `watch/redmine-notes-watch.js` (timeout 60 s) i wysyła wynik przez `sessions.send` do sesji z pliku pilnowania. Gdy wysłanie się nie uda, stan skryptu jest przywracany, żeby zgłoszenie wróciło w kolejnym cyklu. Po 3 kolejnych błędach (kod 2 lub błąd uruchomienia) usługa raz wysyła prompt o błędzie.
+Usługa rozszerzenia sprawdza rejestr przy starcie i co 5 minut (`REDMINE_WATCH_INTERVAL_MS` do testów), uruchamia `watch/redmine-notes-watch.js` (timeout 60 s) i wysyła wynik przez `sessions.send` do sesji z pliku pilnowania. Gdy wysłanie się nie uda, stan skryptu jest przywracany, żeby zgłoszenie wróciło w kolejnym cyklu. Po 3 kolejnych błędach (kod 2 lub błąd uruchomienia) usługa raz wysyła prompt o błędzie. Gdy plik stanu nie parsuje się jako JSON, skrypt sam się naprawia: przenosi go do `<stan>.uszkodzony-RRRR-MM-DD` (kolejny tego dnia z sufiksem), wypisuje ostrzeżenie na stderr i traktuje stan jak pusty, więc zgłasza zaległe zdarzenia zamiast kończyć błędem.
 
 Wszystko jest tylko do odczytu: jedyne żądania do Redmine to GET. Po aktualizacji rozszerzenia (nowe `sessionControl` i `keepRunning`) użytkownik musi zatwierdzić nowe uprawnienia w OpenChamber: **Settings → Extensions → Update**.

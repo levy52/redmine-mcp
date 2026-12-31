@@ -682,11 +682,41 @@ async function readJsonFile(file, fallback) {
   }
 }
 
+function isValidStateBuffer(buffer) {
+  if (!buffer) return false;
+  try {
+    const parsed = JSON.parse(buffer.toString("utf8"));
+    return Boolean(parsed && typeof parsed === "object" && parsed.issues && typeof parsed.issues === "object");
+  } catch {
+    return false;
+  }
+}
+
+async function fsyncDir(dir) {
+  let handle;
+  try {
+    handle = await fsp.open(dir, "r");
+    await handle.sync();
+  } catch (error) {
+    if (!error || !["EINVAL", "ENOTSUP", "EOPNOTSUPP"].includes(error.code)) throw error;
+  } finally {
+    if (handle) await handle.close();
+  }
+}
+
 async function writeFileAtomic(file, content) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  await fsp.mkdir(dir, { recursive: true });
   const tmpPath = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fsp.writeFile(tmpPath, content);
+  const handle = await fsp.open(tmpPath, "w");
+  try {
+    await handle.writeFile(content);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   await fsp.rename(tmpPath, file);
+  await fsyncDir(dir);
 }
 
 async function writeJsonAtomic(file, value) {
@@ -869,7 +899,8 @@ async function processWatch(watchFileName) {
   } catch (error) {
     if (!error || error.code !== "ENOENT") previousState = null;
   }
-  const hadState = previousState !== null;
+  const hadState = previousState !== null && isValidStateBuffer(previousState);
+  const restorableState = hadState ? previousState : null;
 
   const args = ["--issues", String(issueId), "--state", paths.statePath];
   if (!hadState && Number.isInteger(watch.fromJournal) && watch.fromJournal > 0) {
@@ -896,7 +927,7 @@ async function processWatch(watchFileName) {
       sent = true;
     } catch (error) {
       console.error(`[redmine-issues] watch #${issueId}: ${error && error.message ? error.message : "send failed"}`);
-      await restoreState(paths.statePath, previousState);
+      await restoreState(paths.statePath, restorableState);
     }
 
     if (sent && result.stdout.includes("jest zamknięte")) {
