@@ -1,6 +1,6 @@
 {
   "name": "redmine-issues",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "OpenChamber panel for reading Redmine issues through the Redmine MCP server and watching issues for replies: my issues, issue details with comments and attachments, insert into chat, issue watches assigned to sessions.",
   "license": "MIT",
@@ -29,6 +29,86 @@
       ],
       "sessionControl": {},
       "marks": true,
+      "settings": [
+        {
+          "title": "Pilnowanie zadań",
+          "fields": [
+            {
+              "id": "watch-enabled",
+              "type": "boolean",
+              "label": "Pilnowanie włączone (domyślnie tak)",
+              "description": "Wyłączone: usługa nie sprawdza rejestru pilnowań ani nie budzi sesji; pliki rejestru zostają nietknięte.",
+              "default": true
+            },
+            {
+              "id": "watch-skip-own",
+              "type": "boolean",
+              "label": "Pomijaj moje notatki (domyślnie tak)",
+              "description": "Przekazuje --skip-own przy każdym sprawdzaniu; ustawienie nadpisuje flagi z plików pilnowań, a pliki zostają bez zmian.",
+              "default": true
+            },
+            {
+              "id": "watch-no-private",
+              "type": "boolean",
+              "label": "Pomijaj notatki prywatne (domyślnie nie)",
+              "description": "Przekazuje --no-private przy każdym sprawdzaniu; ustawienie nadpisuje flagi z plików pilnowań.",
+              "default": false
+            },
+            {
+              "id": "watch-assigned-to-me",
+              "type": "boolean",
+              "label": "Reaguj na przepisanie zadania na mnie (domyślnie tak)",
+              "description": "Przekazuje --assigned-to-me przy każdym sprawdzaniu; ustawienie nadpisuje flagi z plików pilnowań.",
+              "default": true
+            },
+            {
+              "id": "watch-interval",
+              "type": "select",
+              "label": "Częstotliwość sprawdzania",
+              "description": "Jak często usługa sprawdza pilnowane zadania (domyślnie 5 minut). Zmiana działa bez restartu usługi.",
+              "options": [
+                { "value": "1", "label": "1 minuta" },
+                { "value": "5", "label": "5 minut" },
+                { "value": "15", "label": "15 minut" }
+              ],
+              "default": "5"
+            },
+            {
+              "id": "watch-marks",
+              "type": "boolean",
+              "label": "Znaczniki przy sesjach (domyślnie tak)",
+              "description": "Wyłączone: usługa kasuje znaczniki przy sesjach pilnowanych zadań. Włączone: ustawia znaczniki.",
+              "default": true
+            }
+          ]
+        },
+        {
+          "title": "Serwer MCP",
+          "fields": [
+            {
+              "id": "mcp-time-entries",
+              "type": "boolean",
+              "label": "Narzędzie redmine_time_entries widoczne (domyślnie tak)",
+              "description": "Pokazuje w serwerze MCP narzędzie odczytu wpisów czasu redmine_time_entries.",
+              "default": true
+            },
+            {
+              "id": "mcp-time-log",
+              "type": "boolean",
+              "label": "Narzędzie zapisu redmine_time_log (domyślnie nie)",
+              "description": "OSTRZEŻENIE: zapis do Redmine wysyła maile do osób przypisanych i obserwujących zadanie.",
+              "default": false
+            },
+            {
+              "id": "mcp-issue-add-note",
+              "type": "boolean",
+              "label": "Narzędzie zapisu redmine_issue_add_note (domyślnie nie)",
+              "description": "OSTRZEŻENIE: zapis do Redmine wysyła maile do osób przypisanych i obserwujących zadanie.",
+              "default": false
+            }
+          ]
+        }
+      ],
       "service": {
         "entry": "openchamber-extension/service/main.js",
         "runtime": "host",

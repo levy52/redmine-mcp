@@ -13,6 +13,8 @@ const SERVER_VERSION = '0.1.2';
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 6791;
 const DEFAULT_DOWNLOAD_DIR = path.join(os.homedir(), '.cache', 'redmine-mcp', 'attachments');
+const DEFAULT_SETTINGS_FILE = path.join(os.homedir(), '.config', 'redmine-mcp', 'settings.json');
+const SETTINGS_SCHEMA_VERSION = 1;
 
 const PAGE_SIZE_DEFAULT = 100;
 const PAGE_COUNT_DEFAULT = 10;
@@ -347,8 +349,50 @@ function loadConfig(env) {
     port: Number(env.REDMINE_MCP_PORT || DEFAULT_PORT),
     token: env.REDMINE_MCP_TOKEN || '',
     downloadDir: env.REDMINE_DOWNLOAD_DIR || DEFAULT_DOWNLOAD_DIR,
+    settingsFile: env.REDMINE_SETTINGS_FILE && String(env.REDMINE_SETTINGS_FILE).trim()
+      ? String(env.REDMINE_SETTINGS_FILE).trim()
+      : DEFAULT_SETTINGS_FILE,
     allowWrite: env.REDMINE_ALLOW_WRITE === '1',
   };
+}
+
+function defaultToolSettings() {
+  return { timeEntries: true, timeLog: false, issueAddNote: false };
+}
+
+function readToolSettings() {
+  const defaults = defaultToolSettings();
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(config.settingsFile, 'utf8'));
+  } catch {
+    return defaults;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+  if (parsed.schemaVersion !== SETTINGS_SCHEMA_VERSION) return defaults;
+  const tools = parsed.tools;
+  if (!tools || typeof tools !== 'object' || Array.isArray(tools)) return defaults;
+  return {
+    timeEntries: typeof tools.redmine_time_entries === 'boolean' ? tools.redmine_time_entries : defaults.timeEntries,
+    timeLog: typeof tools.redmine_time_log === 'boolean' ? tools.redmine_time_log : defaults.timeLog,
+    issueAddNote: typeof tools.redmine_issue_add_note === 'boolean' ? tools.redmine_issue_add_note : defaults.issueAddNote,
+  };
+}
+
+const WRITE_TOOL_NAMES = new Set(WRITE_TOOLS.map((tool) => tool.name));
+
+function toolVisible(name, settings) {
+  if (name === 'redmine_time_entries') return settings.timeEntries;
+  if (name === 'redmine_time_log') return config.allowWrite || settings.timeLog;
+  if (name === 'redmine_issue_add_note') return config.allowWrite || settings.issueAddNote;
+  return true;
+}
+
+function availableTools() {
+  const settings = readToolSettings();
+  const readTools = TOOLS.filter((tool) => toolVisible(tool.name, settings));
+  const writeTools = WRITE_TOOLS.filter((tool) => toolVisible(tool.name, settings));
+  return [...readTools, ...writeTools];
 }
 
 function pickTransport(argv, env) {
@@ -377,7 +421,10 @@ function redmineGet(target) {
 }
 
 async function redmineWrite(method, pathname, jsonBody) {
-  if (!config.allowWrite) throw new Error('Write mode is disabled');
+  const settings = readToolSettings();
+  if (!config.allowWrite && !settings.timeLog && !settings.issueAddNote) {
+    throw new Error('Write mode is disabled');
+  }
   if (method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
     throw new Error('Unsupported write method');
   }
@@ -1176,13 +1223,22 @@ async function dispatch(message) {
     }
     if (method === 'ping') return okResponse(message.id, {});
     if (method === 'tools/list') {
-      return okResponse(message.id, { tools: config.allowWrite ? [...TOOLS, ...WRITE_TOOLS] : TOOLS });
+      return okResponse(message.id, { tools: availableTools() });
     }
     if (method === 'tools/call') {
       const params = message.params && typeof message.params === 'object' && !Array.isArray(message.params) ? message.params : {};
       const name = params.name;
-      let handler = Object.prototype.hasOwnProperty.call(TOOL_HANDLERS, name) ? TOOL_HANDLERS[name] : null;
-      if (!handler && config.allowWrite && Object.prototype.hasOwnProperty.call(WRITE_HANDLERS, name)) {
+      const settings = readToolSettings();
+      let handler = null;
+      if (Object.prototype.hasOwnProperty.call(TOOL_HANDLERS, name) && toolVisible(name, settings)) {
+        handler = TOOL_HANDLERS[name];
+      }
+      if (
+        !handler &&
+        WRITE_TOOL_NAMES.has(name) &&
+        toolVisible(name, settings) &&
+        Object.prototype.hasOwnProperty.call(WRITE_HANDLERS, name)
+      ) {
         handler = WRITE_HANDLERS[name];
       }
       if (!handler) throw badParams(`Unknown tool: ${name}`);

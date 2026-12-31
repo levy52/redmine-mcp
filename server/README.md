@@ -1,12 +1,12 @@
 # redmine-mcp
 
-Model Context Protocol (MCP) server for Redmine. Read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`).
+Model Context Protocol (MCP) server for Redmine. Read-only by default; the OpenChamber extension writes tool switches to `~/.config/redmine-mcp/settings.json`, and `REDMINE_ALLOW_WRITE=1` still forces write mode (currently `redmine_time_log` and `redmine_issue_add_note`).
 
 Single file, CommonJS, Node.js >= 18, no npm dependencies. It speaks MCP over HTTP (default) or stdio and calls the public Redmine REST API with `X-Redmine-API-Key`. By default it never sends anything but GET to Redmine; write mode is described below.
 
 ## Tools
 
-Seven read tools, all read-only. With `REDMINE_ALLOW_WRITE=1` the server also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`, see Write mode):
+Seven read tools, all read-only. Write tools (`redmine_time_log` and `redmine_issue_add_note`, see Write mode) appear only when enabled in the settings file or with `REDMINE_ALLOW_WRITE=1`; `redmine_time_entries` can be hidden in the settings file:
 
 | Tool | What it does |
 | --- | --- |
@@ -26,11 +26,30 @@ Payload shapes:
 
 Pagination: `limit` is the page size (default 100, allowed 1-1000; Redmine caps pages at 100 items) and `max_pages` is the number of pages to fetch (default 10, allowed 1-1000). Both can be given top-level or inside `query`; the top-level value wins. Remaining `query` keys are sent to Redmine as query-string parameters: arrays become repeated keys, other values are stringified. `limit` and `max_pages` are consumed and never forwarded.
 
+## Tool visibility and extension settings
+
+By default all seven read tools are visible and both write tools are hidden. The OpenChamber extension service writes these switches atomically to `~/.config/redmine-mcp/settings.json` (override with `REDMINE_SETTINGS_FILE`):
+
+```json
+{
+  "schemaVersion": 1,
+  "tools": {
+    "redmine_time_entries": true,
+    "redmine_time_log": false,
+    "redmine_issue_add_note": false
+  }
+}
+```
+
+The file holds only booleans and the schema version, never URLs or credentials. The server reads it on every `tools/list` and `tools/call`, so a change applies without restarting the server. A missing, unreadable or corrupt file (or an unknown `schemaVersion`) falls back to the defaults above: `redmine_time_entries` visible, write tools hidden. A hidden tool is absent from `tools/list`, and calling it returns `Unknown tool: <name>`.
+
+`REDMINE_ALLOW_WRITE=1` still exposes both write tools regardless of the file (for the test container and `run.sh`); without it the file decides writes. `redmine_time_entries` visibility always follows the file. An agent in an already running session sees the changed tool list only after the Redmine MCP server is restarted in that session (or in a new session).
+
 ## Write mode
 
-By default the server is read-only. Setting `REDMINE_ALLOW_WRITE=1` enables write mode; any other value or no value keeps it off. With write mode off, only the read tools are exposed; write tools stay hidden and cannot be called. Write operations may make Redmine send e-mail notifications, so never enable write mode on a production Redmine without the owner's decision.
+By default the server is read-only. Write mode is enabled per tool by the settings file or forced for both tools by `REDMINE_ALLOW_WRITE=1` (any other value or no value leaves the file in charge). With write mode off, write tools stay hidden and cannot be called. Write operations may make Redmine send e-mail notifications, so never enable write tools on a production Redmine without the owner's decision.
 
-Write tools (listed only when `REDMINE_ALLOW_WRITE=1`):
+Write tools (listed only when enabled by the settings file or `REDMINE_ALLOW_WRITE=1`):
 
 - `redmine_time_log` - adds one time entry to an issue. Parameters: `issue_id` (digits), `hours` (> 0 and <= 24), `activity_id` (positive integer; list with `redmine_projects` `include=time_entry_activities`), optional `spent_on` (`YYYY-MM-DD`, default today decided by Redmine), optional `comments` (max 1024 characters). After saving it re-reads the entry and returns `created`, `verified`, `time_entry` and `mismatches`.
 - `redmine_issue_add_note` - adds one comment (journal note) to an issue; it does not change status, assignee, other fields or time. Parameters: `issue_id` (digits), `notes` (1 to 65535 characters, not blank), optional `private_notes` (boolean, default `false`; visible only to roles allowed to see private notes). May send e-mail notifications to watchers and the assignee. After saving it re-reads the issue journals and returns `created`, `verified`, `journal` and `mismatches`.
@@ -46,6 +65,7 @@ Write tools (listed only when `REDMINE_ALLOW_WRITE=1`):
 | `REDMINE_MCP_TOKEN` | yes in HTTP mode | - | Bearer token required by `POST /mcp` |
 | `REDMINE_DOWNLOAD_DIR` | no | `<homedir>/.cache/redmine-mcp/attachments` | Where attachments are saved |
 | `REDMINE_MCP_TRANSPORT` | no | `http` | `http` or `stdio` |
+| `REDMINE_SETTINGS_FILE` | no | `<homedir>/.config/redmine-mcp/settings.json` | Extension settings file read on every `tools/list` and `tools/call` |
 
 Missing `REDMINE_URL` or `REDMINE_API_KEY` prints a message to stderr and exits with code 1. Missing `REDMINE_MCP_TOKEN` in HTTP mode prints `REDMINE_MCP_TOKEN is required` and exits with code 1.
 
@@ -195,7 +215,7 @@ In Redmine go to **My account** (Polish UI: **Moje konto**) and click **API key*
 
 ## Read-only by default
 
-The server is read-only by default; with `REDMINE_ALLOW_WRITE=1` it also exposes write tools (currently `redmine_time_log` and `redmine_issue_add_note`). With write mode off there are no write endpoints and every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
+The server is read-only by default; the settings file or `REDMINE_ALLOW_WRITE=1` can expose write tools (currently `redmine_time_log` and `redmine_issue_add_note`). With write mode off there are no write endpoints and every Redmine request is a GET. `redmine_current_user` deliberately strips the `api_key` field from the returned user object, so the key is never handed to the MCP client.
 
 ## Compatibility
 

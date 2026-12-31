@@ -24,17 +24,27 @@ const WATCH_DIR =
   process.env.REDMINE_WATCH_DIR && process.env.REDMINE_WATCH_DIR.trim()
     ? process.env.REDMINE_WATCH_DIR.trim()
     : path.join(os.homedir(), ".local", "state", "redmine-watch", "watches");
-const DEFAULT_WATCH_INTERVAL_MS = 300000;
-const WATCH_INTERVAL_MS = (() => {
+const ENV_WATCH_INTERVAL_MS = (() => {
   const value = Number(process.env.REDMINE_WATCH_INTERVAL_MS);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_WATCH_INTERVAL_MS;
+  return Number.isFinite(value) && value > 0 ? value : null;
 })();
 const DEFAULT_WATCH_ENV_FILE = path.join(os.homedir(), ".config", "redmine-mcp", "env");
 const WATCH_ENV_FILE =
   process.env.REDMINE_WATCH_ENV_FILE && process.env.REDMINE_WATCH_ENV_FILE.trim()
     ? process.env.REDMINE_WATCH_ENV_FILE.trim()
     : DEFAULT_WATCH_ENV_FILE;
+const SETTINGS_FILE =
+  process.env.REDMINE_SETTINGS_FILE && process.env.REDMINE_SETTINGS_FILE.trim()
+    ? process.env.REDMINE_SETTINGS_FILE.trim()
+    : path.join(os.homedir(), ".config", "redmine-mcp", "settings.json");
+const SETTINGS_POLL_MS = (() => {
+  const value = Number(process.env.REDMINE_SETTINGS_POLL_MS);
+  return Number.isFinite(value) && value > 0 ? value : 2000;
+})();
+const WATCH_INTERVAL_MINUTES = [1, 5, 15];
+const SETTINGS_SCHEMA_VERSION = 1;
 const DEFAULT_WATCH_FLAGS = ["--skip-own", "--assigned-to-me"];
+const CONTROLLED_WATCH_FLAGS = new Set(["--skip-own", "--no-private", "--assigned-to-me"]);
 const WATCH_MARK_ICON = "eye";
 const WATCH_MARK_TONE = "info";
 const WATCH_MARK_TEXT = "czeka na klienta";
@@ -734,6 +744,119 @@ async function writeJsonAtomic(file, value) {
   await writeFileAtomic(file, JSON.stringify(value, null, 2) + "\n");
 }
 
+type ServiceSettings = {
+  watchEnabled: boolean;
+  skipOwn: boolean;
+  noPrivate: boolean;
+  assignedToMe: boolean;
+  intervalMinutes: number;
+  marks: boolean;
+  timeEntries: boolean;
+  timeLog: boolean;
+  issueAddNote: boolean;
+};
+
+const DEFAULT_SETTINGS: ServiceSettings = {
+  watchEnabled: true,
+  skipOwn: true,
+  noPrivate: false,
+  assignedToMe: true,
+  intervalMinutes: 5,
+  marks: true,
+  timeEntries: true,
+  timeLog: false,
+  issueAddNote: false,
+};
+
+let currentSettings: ServiceSettings = { ...DEFAULT_SETTINGS };
+let lastWrittenSettings = "";
+let settingsLoaded = false;
+let settingsReadErrorLogged = false;
+
+function parseSettingBoolean(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (text === "true" || text === "1" || text === "on" || text === "yes") return true;
+    if (text === "false" || text === "0" || text === "off" || text === "no") return false;
+  }
+  return fallback;
+}
+
+function parseSettingInterval(value: unknown, fallback: number): number {
+  if (typeof value === "number" && WATCH_INTERVAL_MINUTES.includes(value)) return value;
+  if (typeof value === "string") {
+    const minutes = Number(value.trim());
+    if (WATCH_INTERVAL_MINUTES.includes(minutes)) return minutes;
+  }
+  return fallback;
+}
+
+function parseHostSettings(raw: Record<string, string> | null | undefined): ServiceSettings {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const readBoolean = (id: string, fallback: boolean) =>
+    Object.prototype.hasOwnProperty.call(source, id) ? parseSettingBoolean(source[id], fallback) : fallback;
+  return {
+    watchEnabled: readBoolean("watch-enabled", DEFAULT_SETTINGS.watchEnabled),
+    skipOwn: readBoolean("watch-skip-own", DEFAULT_SETTINGS.skipOwn),
+    noPrivate: readBoolean("watch-no-private", DEFAULT_SETTINGS.noPrivate),
+    assignedToMe: readBoolean("watch-assigned-to-me", DEFAULT_SETTINGS.assignedToMe),
+    intervalMinutes: Object.prototype.hasOwnProperty.call(source, "watch-interval")
+      ? parseSettingInterval(source["watch-interval"], DEFAULT_SETTINGS.intervalMinutes)
+      : DEFAULT_SETTINGS.intervalMinutes,
+    marks: readBoolean("watch-marks", DEFAULT_SETTINGS.marks),
+    timeEntries: readBoolean("mcp-time-entries", DEFAULT_SETTINGS.timeEntries),
+    timeLog: readBoolean("mcp-time-log", DEFAULT_SETTINGS.timeLog),
+    issueAddNote: readBoolean("mcp-issue-add-note", DEFAULT_SETTINGS.issueAddNote),
+  };
+}
+
+function mcpSettingsPayload(settings: ServiceSettings) {
+  return {
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+    tools: {
+      redmine_time_entries: settings.timeEntries,
+      redmine_time_log: settings.timeLog,
+      redmine_issue_add_note: settings.issueAddNote,
+    },
+  };
+}
+
+async function syncSettingsFile(): Promise<void> {
+  const payload = mcpSettingsPayload(currentSettings);
+  const serialized = JSON.stringify(payload);
+  if (serialized === lastWrittenSettings) return;
+  await writeJsonAtomic(SETTINGS_FILE, payload);
+  lastWrittenSettings = serialized;
+}
+
+async function loadSettings(): Promise<boolean> {
+  try {
+    const raw = await host.readSettings();
+    currentSettings = parseHostSettings(raw as Record<string, string>);
+    settingsLoaded = true;
+    settingsReadErrorLogged = false;
+    await syncSettingsFile();
+    return true;
+  } catch (error) {
+    if (!settingsLoaded) {
+      currentSettings = { ...DEFAULT_SETTINGS };
+      settingsLoaded = true;
+    }
+    if (!settingsReadErrorLogged) {
+      settingsReadErrorLogged = true;
+      const reason = error && error.message ? error.message : "read failed";
+      console.error(`[redmine-issues] cannot read extension settings: ${reason}`);
+    }
+    return false;
+  }
+}
+
+function currentIntervalMs(): number {
+  if (ENV_WATCH_INTERVAL_MS !== null) return ENV_WATCH_INTERVAL_MS;
+  return currentSettings.intervalMinutes * 60000;
+}
+
 function isWatchFileName(name) {
   return (
     name.endsWith(".json") &&
@@ -882,9 +1005,14 @@ async function processWatch(watchFileName) {
   }
   if (Array.isArray(watch.flags)) {
     for (const flag of watch.flags) {
-      if (typeof flag === "string" && flag.trim() !== "") args.push(flag.trim());
+      if (typeof flag !== "string") continue;
+      const trimmed = flag.trim();
+      if (trimmed !== "" && !CONTROLLED_WATCH_FLAGS.has(trimmed)) args.push(trimmed);
     }
   }
+  if (currentSettings.skipOwn) args.push("--skip-own");
+  if (currentSettings.noPrivate) args.push("--no-private");
+  if (currentSettings.assignedToMe) args.push("--assigned-to-me");
 
   const result = await spawnWatchScript(args);
   const failed = Boolean(result.error) || (result.code !== 0 && result.code !== 1);
@@ -1026,7 +1154,22 @@ async function reconcileMarks(watches) {
   }
 }
 
+async function clearAllMarks() {
+  for (const sessionId of [...appliedMarks.keys()]) {
+    try {
+      await host.setMark({ sessionId }, null);
+    } catch (error) {
+      console.error(`[redmine-issues] cannot clear mark: ${error && error.message ? error.message : "error"}`);
+    }
+    appliedMarks.delete(sessionId);
+  }
+}
+
 async function refreshMarks() {
+  if (!currentSettings.watchEnabled || !currentSettings.marks) {
+    await clearAllMarks();
+    return;
+  }
   try {
     const watches = await readActiveWatches();
     await reconcileMarks(watches);
@@ -1045,10 +1188,12 @@ async function emitWatchesChanged() {
 
 async function runWatchCycle() {
   if (watchCycleRunning) return;
+  if (!currentSettings.watchEnabled) return;
   watchCycleRunning = true;
   try {
     const files = await listActiveWatchFiles();
     for (const file of files) {
+      if (!currentSettings.watchEnabled) break;
       try {
         await processWatch(file);
       } catch (error) {
@@ -1277,11 +1422,47 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let lastCycleAt = 0;
+let settingsTickRunning = false;
+
+async function applySettingsChange(previous: ServiceSettings): Promise<void> {
+  if (previous.marks !== currentSettings.marks || previous.watchEnabled !== currentSettings.watchEnabled) {
+    if (!currentSettings.marks || !currentSettings.watchEnabled) await clearAllMarks();
+    else await refreshMarks();
+  }
+  if (!previous.watchEnabled && currentSettings.watchEnabled) {
+    lastCycleAt = 0;
+  }
+}
+
+async function settingsTick(): Promise<void> {
+  if (settingsTickRunning) return;
+  settingsTickRunning = true;
+  try {
+    const previous = { ...currentSettings };
+    const loaded = await loadSettings();
+    if (loaded) await applySettingsChange(previous);
+    if (!currentSettings.watchEnabled) return;
+    if (lastCycleAt === 0 || Date.now() - lastCycleAt >= currentIntervalMs()) {
+      lastCycleAt = Date.now();
+      await runWatchCycle();
+    }
+  } finally {
+    settingsTickRunning = false;
+  }
+}
+
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[redmine-issues] ${PORT}`);
   void (async () => {
+    await loadSettings();
     await refreshMarks();
-    await runWatchCycle();
+    if (currentSettings.watchEnabled) {
+      lastCycleAt = Date.now();
+      await runWatchCycle();
+    }
+    setInterval(() => {
+      void settingsTick();
+    }, SETTINGS_POLL_MS);
   })();
-  setInterval(runWatchCycle, WATCH_INTERVAL_MS);
 });

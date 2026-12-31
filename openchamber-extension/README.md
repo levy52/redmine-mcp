@@ -18,6 +18,42 @@ OpenChamber extension built on the OpenChamber SDK (`@openchamber/sdk`, UI kit `
 
 A working Redmine MCP server exposing the tools `redmine_current_user`, `redmine_search`, `redmine_issues`, `redmine_projects`, and `redmine_attachments`. The server lives in [`../server`](../server). The service also runs `watch/redmine-notes-watch.js` with Node (`process.execPath`).
 
+## Extension settings
+
+The options live on the extension card in **Settings → Extensions** (manifest `contributes.settings`), not in the panel tab. The host returns values as strings (`"true"`/`"false"`, interval `"1"`/`"5"`/`"15"`). The service reads them through `host.readSettings()` every 2 seconds (`REDMINE_SETTINGS_POLL_MS` overrides this for tests), so changes apply without restarting the service.
+
+**Pilnowanie zadań** (issue watching):
+
+- **Pilnowanie włączone** (default yes): when off, the service neither checks the registry nor wakes sessions; registry files stay untouched and marks are cleared.
+- **Pomijaj moje notatki** (default yes) → `--skip-own` on every check; it overrides this flag from watch files, and the watch files stay unchanged.
+- **Pomijaj notatki prywatne** (default no) → `--no-private`.
+- **Reaguj na przepisanie zadania na mnie** (default yes) → `--assigned-to-me`.
+- **Częstotliwość sprawdzania** (1, 5 or 15 minutes; default 5): changes apply without restarting the service.
+- **Znaczniki przy sesjach** (default yes): when off, the service removes session marks; when on, it sets them.
+
+The three flag settings override the matching flags (`--skip-own`, `--no-private`, `--assigned-to-me`) from watch files; any other flags in a watch file are kept. Watch files themselves are never modified by settings.
+
+**Serwer MCP** (tools visibility):
+
+- **Narzędzie redmine_time_entries widoczne** (default yes).
+- **Narzędzie zapisu redmine_time_log** (default no) — **OSTRZEŻENIE: zapis do Redmine wysyła maile do osób przypisanych i obserwujących zadanie.**
+- **Narzędzie zapisu redmine_issue_add_note** (default no) — same warning: writes send e-mail notifications to the assignee and watchers.
+
+After every change the service atomically writes these three switches to `~/.config/redmine-mcp/settings.json` (`REDMINE_SETTINGS_FILE` overrides the path):
+
+```json
+{
+  "schemaVersion": 1,
+  "tools": {
+    "redmine_time_entries": true,
+    "redmine_time_log": false,
+    "redmine_issue_add_note": false
+  }
+}
+```
+
+The file contains only booleans and the schema version, no URLs or credentials. The MCP server reads it on every `tools/list` and `tools/call` without restarting; `REDMINE_ALLOW_WRITE=1` still exposes both write tools (test container, `run.sh`), otherwise the file decides. The production systemd unit (`ProtectHome=read-only`, writable only `~/.cache/redmine-mcp`) can read this path; the OpenChamber service process (no sandbox) writes it. Details in [`../server/README.md`](../server/README.md).
+
 ## Configuration
 
 The service reads the MCP endpoint and bearer token on every request:
@@ -28,8 +64,10 @@ The service reads the MCP endpoint and bearer token on every request:
 Other service environment variables:
 
 - `REDMINE_WATCH_DIR` — watch registry directory (default `~/.local/state/redmine-watch/watches`).
-- `REDMINE_WATCH_INTERVAL_MS` — check interval (default 300000 ms, for tests).
+- `REDMINE_WATCH_INTERVAL_MS` — overrides the settings check interval in milliseconds (test only; normally the `watch-interval` setting decides: 1, 5 or 15 minutes).
 - `REDMINE_WATCH_ENV_FILE` — env file written into new panel-created watches (default `~/.config/redmine-mcp/env`), passed to the watch script as `--env-file`. Existing watch files keep their own env file.
+- `REDMINE_SETTINGS_FILE` — path of the MCP settings file (default `~/.config/redmine-mcp/settings.json`).
+- `REDMINE_SETTINGS_POLL_MS` — settings polling interval in milliseconds for tests (default 2000).
 
 The base Redmine URL used for issue links is taken from a `redmine_search` result (or from attachment URLs when search returns nothing). The signed-in user name comes from `redmine_current_user`.
 
@@ -48,7 +86,7 @@ bunx openchamber-guest-check
 
 OpenChamber checks for updates by reading `version` from `package.json` and comparing it with the installed version. An update is offered only when the published version is higher, so bump `version` in every change that modifies the panel or the service. Use **Check for updates** in **Settings → Extensions** to skip the one-hour check interval.
 
-Permissions are requested in `package.json`. The 0.3.0 update adds the `sessions` capability (listing projects/sessions for the watch form) and `marks` (sidebar marks on watched sessions) while keeping `prompt` and `sessionControl`. After updating to a version with new permissions, approve them in OpenChamber: **Settings → Extensions → Update** (or the approval dialog shown for the update). Do not register watches before the user approves them — `sessions` and `marks` calls are refused with `NOT_GRANTED` until approved.
+Permissions are requested in `package.json`. The 0.3.0 update added the `sessions` capability (listing projects/sessions for the watch form) and `marks` (sidebar marks on watched sessions) while keeping `prompt` and `sessionControl`. The 0.3.1 update only adds `contributes.settings` (extension settings on the extension card) and requests no new permissions. After updating to a version with new permissions, approve them in OpenChamber: **Settings → Extensions → Update** (or the approval dialog shown for the update). Do not register watches before the user approves them — `sessions` and `marks` calls are refused with `NOT_GRANTED` until approved.
 
 ## Service routes
 
@@ -75,4 +113,4 @@ node /home/levy52/src/redmine-mcp-dev/watch/redmine-watch-add.js \
   --from-journal 643659 --env-file /home/levy52/.config/redmine-mcp/env
 ```
 
-The service checks the registry on startup and every 5 minutes (`REDMINE_WATCH_INTERVAL_MS` overrides the interval for tests). New output is sent to the session with `sessions.send` (through `createServiceHost`); a closed issue moves the watch to `done/` and clears its sidebar mark. A state file that does not parse as JSON is moved aside to `<state>.uszkodzony-<YYYY-MM-DD>` (with a suffix if one already exists) and treated as missing, so the watch heals itself and reports pending events. Everything is read-only: the watcher only sends GET requests to Redmine.
+The service checks the registry on startup and at the interval chosen in the extension settings (default 5 minutes; `watch-interval` accepts 1, 5 or 15 minutes and applies without restarting the service; `REDMINE_WATCH_INTERVAL_MS` overrides it for tests). The watch flags `--skip-own`, `--no-private` and `--assigned-to-me` come from the extension settings at every check and override the matching flags stored in watch files (the files themselves stay unchanged). New output is sent to the session with `sessions.send` (through `createServiceHost`); a closed issue moves the watch to `done/` and clears its sidebar mark. A state file that does not parse as JSON is moved aside to `<state>.uszkodzony-<YYYY-MM-DD>` (with a suffix if one already exists) and treated as missing, so the watch heals itself and reports pending events. Everything is read-only: the watcher only sends GET requests to Redmine.
