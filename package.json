@@ -1,8 +1,8 @@
 {
   "name": "redmine-issues",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "OpenChamber panel for reading Redmine issues through the Redmine MCP server: my issues, issue details with comments and attachments, insert into chat.",
+  "description": "OpenChamber panel for reading Redmine issues through the Redmine MCP server and watching issues for replies: my issues, issue details with comments and attachments, insert into chat, issue watches assigned to sessions.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -12,7 +12,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.11.3"
+      "openchamber": ">=2.12.0"
     },
     "id": "redmine-issues",
     "name": "Redmine",
@@ -24,9 +24,11 @@
       },
       "attach": "dialog",
       "capabilities": [
-        "prompt"
+        "prompt",
+        "sessions"
       ],
       "sessionControl": {},
+      "marks": true,
       "service": {
         "entry": "openchamber-extension/service/main.js",
         "runtime": "host",
@@ -34,5 +36,12 @@
         "permissions": {}
       }
     }
+  },
+  "dependencies": {
+    "@openchamber/sdk": "2.12.2-canary.20261231.77"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   }
 }

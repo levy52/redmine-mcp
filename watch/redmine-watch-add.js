@@ -37,6 +37,13 @@ function parsePositiveInt(value, name) {
   return Number(value);
 }
 
+function parseNonNegativeInt(value, name) {
+  if (!/^\d+$/.test(String(value))) {
+    fail(`${name} must be a non-negative integer`);
+  }
+  return Number(value);
+}
+
 function validateIssue(value) {
   if (!/^\d+$/.test(String(value)) || Number(value) < 1) {
     fail('--issue must be a positive integer');
@@ -95,7 +102,7 @@ function parseArgs(argv) {
     } else if (arg === '--session') {
       options.session = validateSession(takeValue());
     } else if (arg === '--from-journal') {
-      options.fromJournal = parsePositiveInt(takeValue(), '--from-journal');
+      options.fromJournal = parseNonNegativeInt(takeValue(), '--from-journal');
     } else if (arg === '--env-file') {
       const value = takeValue();
       if (value.trim() === '') fail('missing value for --env-file');

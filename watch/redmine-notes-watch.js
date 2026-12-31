@@ -23,6 +23,13 @@ function positiveInt(value, name) {
   return Number(value);
 }
 
+function nonNegativeInt(value, name) {
+  if (!/^\d+$/.test(value)) {
+    fail(`${name} must be a non-negative integer`);
+  }
+  return Number(value);
+}
+
 function parseArgs(argv) {
   let issuesArg = null;
   let statePath = null;
@@ -49,7 +56,7 @@ function parseArgs(argv) {
       if (arg === '--issues') issuesArg = value;
       else if (arg === '--state') statePath = value;
       else if (arg === '--env-file') envFile = value;
-      else if (arg === '--from-journal') fromJournal = positiveInt(value, '--from-journal');
+      else if (arg === '--from-journal') fromJournal = nonNegativeInt(value, '--from-journal');
       else maxChars = positiveInt(value, '--max-chars');
     } else if (arg === '--skip-own') {
       skipOwn = true;
